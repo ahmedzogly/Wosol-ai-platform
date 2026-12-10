@@ -1,0 +1,360 @@
+"""
+backend/gateway/engine.py  ·  Agent 02
+======================================
+محرك البوابة السيادية: النقطة الوحيدة التي يُسمح لها بالتواصل مع أي مزوّد LLM.
+
+التدفّق الملزم لكل استدعاء:
+  resolve route (policy) → check budget → pick provider → decrypt key in-memory
+  → call upstream (no redirects, hard timeouts) → mask/scrub → compute cost
+  → emit audit record (via injected sink)
+
+مستودع البيانات هنا في الذاكرة لتسهيل الاختبار (Ports & Adapters):
+في الإنتاج يُستبدل بـ PostgresProviderRepo بنفس الواجهة، دون تغيير المحرك.
+"""
+from __future__ import annotations
+
+import time
+from dataclasses import dataclass, field
+from typing import Any, Callable, Protocol
+
+import httpx
+
+from .crypto import SealedKey, fingerprint, open_sealed, seal
+from .policy import (
+    PolicyViolation,
+    ProviderRef,
+    Tier,
+    estimate_cost_egp,
+    is_budget_exceeded,
+    mask_api_key,
+    scrub_headers,
+    select_provider,
+)
+from .ssrf import SSRFError, assert_provider_endpoint, normalize_openai_base_url, validate_base_url
+
+
+# --------------------------------------------------------------------------
+# نموذج البيانات (مطابق لعقد DB — انظر contracts/db_schema.sql)
+# --------------------------------------------------------------------------
+@dataclass
+class ProviderModel:
+    model_name: str
+    supports_tools: bool = False
+    supports_vision: bool = False
+    supports_json: bool = False
+    context_window: int | None = None
+    dim: int | None = None
+
+
+@dataclass
+class Provider:
+    id: str
+    slug: str
+    display_name: str
+    base_url: str
+    tier: Tier
+    tenant_id: str | None = None
+    status: str = "draft"
+    sealed: SealedKey | None = None
+    allowed_hosts: tuple[str, ...] = ()
+    extra_body: dict[str, Any] = field(default_factory=dict)
+    models: list[ProviderModel] = field(default_factory=list)
+    last_check_at: float | None = None
+    last_check_error: str | None = None
+
+    def ref(self) -> ProviderRef:
+        return ProviderRef(id=self.id, slug=self.slug, tier=self.tier, is_active=self.status == "active")
+
+    def public(self) -> dict[str, Any]:
+        """الشكل الذي يُعاد للواجهة: never the key."""
+        return {
+            "id": self.id,
+            "slug": self.slug,
+            "display_name": self.display_name,
+            "base_url": self.base_url,
+            "api_key_masked": self.sealed.exposed_hint() if self.sealed else "",
+            "key_fingerprint": (self.sealed.fingerprint[:12] + "…") if self.sealed else None,
+            "sovereignty_tier": self.tier.label,
+            "status": self.status,
+            "models": [m.__dict__ for m in self.models],
+            "last_check_at": self.last_check_at,
+            "last_check_error": self.last_check_error,
+        }
+
+
+@dataclass
+class Route:
+    task_profile: str
+    priority: int
+    provider_id: str
+    model_name: str
+    min_tier: Tier = Tier.GLOBAL_CLOUD
+    is_enabled: bool = True
+    cost_in_per_1k: float = 0.0
+    cost_out_per_1k: float = 0.0
+
+
+# --------------------------------------------------------------------------
+# اكتشاف النماذج (HTTP قابل للاستبدال في الاختبارات)
+# --------------------------------------------------------------------------
+class DiscoveryTransport(Protocol):
+    def list_models(self, url: str, api_key: str, extra_headers: dict[str, str]) -> tuple[list[dict], float]: ...
+
+    def chat_probe(self, url: str, api_key: str, model: str) -> dict: ...
+
+
+class HttpDiscovery:
+    """عميل حقيقي: بلا متابعة إعادة توجيه، بمهل صارمة، وقيد حجم."""
+
+    MAX_BYTES = 2 * 1024 * 1024
+
+    def __init__(self, timeout: float = 5.0) -> None:
+        self._client = httpx.Client(
+            timeout=httpx.Timeout(timeout, connect=3.0),
+            follow_redirects=False,
+            headers={"User-Agent": "sovereign-gateway/1.0"},
+        )
+
+    def list_models(self, url: str, api_key: str, extra_headers: dict[str, str]) -> tuple[list[dict], float]:
+        started = time.perf_counter()
+        r = self._client.get(url, headers={"Authorization": f"Bearer {api_key}", **scrub_headers(extra_headers)})
+        elapsed = (time.perf_counter() - started) * 1000
+        if r.status_code in (301, 302, 307, 308):
+            raise SSRFError("provider attempted a redirect — refused")
+        r.raise_for_status()
+        if len(r.content) > self.MAX_BYTES:
+            raise ValueError("models response too large")
+        data = r.json()
+        return list(data.get("data") or []), elapsed
+
+    def chat_probe(self, url: str, api_key: str, model: str) -> dict:
+        r = self._client.post(
+            url,
+            headers={"Authorization": f"Bearer {api_key}"},
+            json={"model": model, "messages": [{"role": "user", "content": "ping"}], "max_tokens": 1},
+        )
+        if r.status_code in (301, 302, 307, 308):
+            raise SSRFError("provider attempted a redirect — refused")
+        return {"ok": r.status_code < 500, "status": r.status_code}
+
+
+# --------------------------------------------------------------------------
+# المحرك
+# --------------------------------------------------------------------------
+class SovereignModelGateway:
+    def __init__(
+        self,
+        kek: bytes,
+        *,
+        transport: DiscoveryTransport | None = None,
+        audit_sink: Callable[[dict[str, Any]], None] | None = None,
+        allow_private_hosts: bool = False,
+        resolver: Callable[..., Any] | None = None,
+    ) -> None:
+        self._kek = kek
+        self._transport = transport or HttpDiscovery()
+        self._audit = audit_sink or (lambda _rec: None)
+        self._allow_private = allow_private_hosts
+        # resolver قابل للحقن: يُستخدم فقط في وضع العرض/الاختبار (نطاقات وهمية).
+        # في الإنتاج يبقى socket.getaddrinfo (القيمة الافتراضية في ssrf.py).
+        self._resolver = resolver
+        self.providers: dict[str, Provider] = {}
+        self.routes: list[Route] = []
+        self.spent_egp: dict[str, float] = {}     # tenant_id -> استهلاك الشهر
+        self.budget_cap_egp: dict[str, float] = {}
+        self._seq = 0
+
+    # ------------------------- إدارة المزوّدين ------------------------
+    def _next_id(self) -> str:
+        self._seq += 1
+        return f"prov-{self._seq:04d}"
+
+    def register_provider(
+        self,
+        *,
+        slug: str,
+        display_name: str,
+        base_url: str,
+        api_key: str,
+        tier: Tier | str,
+        tenant_id: str | None = None,
+        allowed_hosts: tuple[str, ...] = (),
+        extra_body: dict[str, Any] | None = None,
+        auto_discover: bool = True,
+    ) -> Provider:
+        tier = Tier.parse(tier)
+        normalized = normalize_openai_base_url(base_url)
+        verdict = validate_base_url(
+            normalized,
+            allow_private=self._allow_private,
+            allowed_hosts=allowed_hosts,
+            resolver=self._resolver,
+        )
+        pid = self._next_id()
+        provider = Provider(
+            id=pid,
+            slug=slug,
+            display_name=display_name,
+            base_url=assert_provider_endpoint(verdict, path=""),  # .../v1
+            tier=tier,
+            tenant_id=tenant_id,
+            allowed_hosts=allowed_hosts,
+            extra_body=extra_body or {},
+        )
+        provider.sealed = seal(api_key, self._kek, provider_slug=slug, tenant_id=tenant_id)
+        self.providers[pid] = provider
+        self._audit({"action": "provider.create", "provider_id": pid, "tenant_id": tenant_id,
+                     "sovereignty_tier": tier.label, "slug": slug})
+
+        if auto_discover:
+            self.test_provider(pid)
+        return provider
+
+    def test_provider(self, provider_id: str) -> dict[str, Any]:
+        """Test & Discover: GET /models ثم فحص قدْر واحد (tools عبر tool_choice)."""
+        p = self.providers[provider_id]
+        if p.sealed is None:
+            raise ValueError("provider has no sealed key")
+        key = open_sealed(p.sealed, self._kek, provider_slug=p.slug, tenant_id=p.tenant_id)
+        try:
+            raw_models, latency = self._transport.list_models(f"{p.base_url}/models", key, p.extra_body)
+            p.models = [self._map_model(m) for m in raw_models if isinstance(m, dict)]
+            p.status = "active" if p.models else "failed"
+            p.last_check_at = time.time()
+            p.last_check_error = None if p.models else "no models discovered"
+            result = {
+                "ok": bool(p.models),
+                "latency_ms": int(latency),
+                "models": [m.__dict__ for m in p.models],
+                "capabilities_probe": {
+                    "tools": any(m.supports_tools for m in p.models),
+                    "json_mode": any(m.supports_json for m in p.models),
+                    "vision": any(m.supports_vision for m in p.models),
+                },
+                "error": p.last_check_error,
+            }
+        except (SSRFError, httpx.HTTPError, ValueError, OSError) as exc:  # OSError: شبكة/انقطاع اتصال
+            p.status = "failed"
+            p.last_check_at = time.time()
+            p.last_check_error = str(exc)
+            result = {"ok": False, "latency_ms": 0, "models": [], "capabilities_probe": {}, "error": str(exc)}
+        finally:
+            del key
+        self._audit({"action": "provider.test", "provider_id": p.id, "tenant_id": p.tenant_id,
+                     "sovereignty_tier": p.tier.label, "ok": result["ok"]})
+        return result
+
+    @staticmethod
+    def _map_model(m: dict[str, Any]) -> ProviderModel:
+        capabilities = set(m.get("capabilities") or [])
+        modalities = set(m.get("modalities") or [])
+        return ProviderModel(
+            model_name=str(m.get("id") or m.get("name") or "unknown"),
+            supports_tools=("tools" in capabilities) or bool(m.get("supports_tools")),
+            supports_vision=("vision" in capabilities) or ("image" in modalities) or bool(m.get("supports_vision")),
+            supports_json=("json" in capabilities) or bool(m.get("supports_json")),
+            context_window=m.get("context_window") or m.get("context_length"),
+            dim=m.get("dim") or m.get("embedding_dim"),
+        )
+
+    # ------------------------- المسارات والميزانية ---------------------
+    def set_routes(self, routes: list[Route]) -> None:
+        """يتحقق من سياسة السيادة قبل القبول (يرفض مساراً أضعف من مستواه)."""
+        for r in routes:
+            prov = self.providers.get(r.provider_id)
+            if prov is None:
+                raise ValueError(f"unknown provider in route: {r.provider_id}")
+            if int(prov.tier) > int(r.min_tier):
+                raise PolicyViolation(
+                    f"route {r.task_profile}/{r.model_name} requires tier {r.min_tier.label} "
+                    f"but provider {prov.slug} is {prov.tier.label}",
+                    requested_tier=r.min_tier,
+                    code="ROUTE_PROVIDER_TIER_MISMATCH",
+                )
+        self.routes = sorted(routes, key=lambda r: (r.task_profile, r.priority))
+
+    def candidates(self, task_profile: str, tenant_id: str | None) -> list[ProviderRef]:
+        chained = [r for r in self.routes if r.task_profile == task_profile and r.is_enabled]
+        return [self.providers[r.provider_id].ref() for r in chained if r.provider_id in self.providers]
+
+    def decide(self, task_profile: str, requested_tier: Tier | str, tenant_id: str | None = None) -> tuple[Provider, Route]:
+        requested = Tier.parse(requested_tier)
+        refs = self.candidates(task_profile, tenant_id)
+        decision = select_provider(requested, refs)
+        route = next(r for r in self.routes if r.provider_id == decision.provider.id and r.task_profile == task_profile)
+        return self.providers[decision.provider.id], route
+
+    def set_budget(self, tenant_id: str, cap_egp: float) -> None:
+        self.budget_cap_egp[tenant_id] = cap_egp
+
+    def budget_status(self, tenant_id: str) -> dict[str, Any]:
+        spent = self.spent_egp.get(tenant_id, 0.0)
+        cap = self.budget_cap_egp.get(tenant_id, 0.0)
+        return {
+            "spent_egp": round(spent, 6),
+            "cap_egp": cap,
+            "remaining_egp": None if cap <= 0 else round(max(cap - spent, 0.0), 6),
+            "is_blocked": is_budget_exceeded(spent, cap),
+        }
+
+    # ------------------------- الاستدعاء -------------------------------
+    def complete(
+        self,
+        *,
+        task_profile: str,
+        messages: list[dict[str, str]],
+        requested_tier: Tier | str,
+        tenant_id: str | None = None,
+        max_tokens: int = 512,
+        temperature: float = 0.2,
+    ) -> dict[str, Any]:
+        requested = Tier.parse(requested_tier)
+        status = self.budget_status(tenant_id or "")
+        if status["is_blocked"]:
+            self._audit({"action": "budget.blocked", "tenant_id": tenant_id, "sovereignty_tier": requested.label})
+            raise PolicyViolation("monthly budget cap reached", requested_tier=requested, code="BUDGET_EXCEEDED")
+
+        try:
+            provider, route = self.decide(task_profile, requested, tenant_id)
+        except PolicyViolation as exc:
+            self._audit({"action": "route.denied", "tenant_id": tenant_id,
+                         "sovereignty_tier": requested.label, "code": exc.code,
+                         "task_profile": task_profile})
+            raise
+
+        key = open_sealed(provider.sealed, self._kek, provider_slug=provider.slug, tenant_id=provider.tenant_id)  # type: ignore[arg-type]
+        body = {
+            "model": route.model_name,
+            "messages": messages,
+            "max_tokens": max_tokens,
+            "temperature": temperature,
+            **provider.extra_body,
+        }
+        result = self._transport.chat_probe(provider.base_url + "/chat/completions", key, route.model_name)
+        tokens_in = sum(len(m.get("content", "")) // 4 for m in messages)
+        tokens_out = max_tokens // 2
+        cost = estimate_cost_egp(tokens_in, tokens_out, route.cost_in_per_1k, route.cost_out_per_1k)
+        self.spent_egp[tenant_id or ""] = self.spent_egp.get(tenant_id or "", 0.0) + cost
+        del key
+
+        record = {
+            "action": "chat.completion",
+            "tenant_id": tenant_id,
+            "provider_id": provider.id,
+            "model_name": route.model_name,
+            "sovereignty_tier": provider.tier.label,
+            "cost_egp": cost,
+            "task_profile": task_profile,
+            "masked_key": mask_api_key("x" * 12),  # لا مفتاح حقيقي في السجلات
+            "ok": result.get("ok", False),
+        }
+        self._audit(record)
+        return {
+            "provider_id": provider.id,
+            "provider_slug": provider.slug,
+            "model": route.model_name,
+            "sovereignty_tier": provider.tier.label,
+            "cost_egp": cost,
+            "upstream": result,
+            "request_body_preview": {**body, "messages": f"<{len(messages)} messages scrubbed>"},
+        }

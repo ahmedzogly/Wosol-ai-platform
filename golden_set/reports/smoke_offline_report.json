@@ -1,0 +1,13 @@
+{
+  "gate": "gate-smoke-offline",
+  "generated_at": "2026-12-10T16:20:15Z",
+  "questions": 50,
+  "retrieval_hit_rate": 100.0,
+  "numeric_grounding_rate": 100.0,
+  "acl_leakage_cases": 0,
+  "duration_s": 0.058,
+  "within_10s": true,
+  "network_used": false,
+  "failures": [],
+  "notes": "الأسئلة الخمسون كما هي — بلا أي تعديل أو تبسيط (WO §2.4)."
+}

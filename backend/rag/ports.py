@@ -109,7 +109,10 @@ class ScoredChunk:
 
     @property
     def score(self) -> float:
-        return self.rerank_score if self.rerank_score is not None else (self.dense_score + self.sparse_score) / 2
+        """الدرجة النهائية = دمج مرجّح (0.65 متجهي / 0.35 نصي) — نفس أوزان pg_store."""
+        if self.rerank_score is not None:
+            return self.rerank_score
+        return 0.65 * self.dense_score + 0.35 * self.sparse_score
 
 
 # ------------------------------------------------------------------ Fakes

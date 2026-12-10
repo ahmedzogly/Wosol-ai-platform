@@ -1,0 +1,1178 @@
+{
+  "version": "1.0",
+  "tenant": "11111111-1111-1111-1111-111111111111",
+  "documents": [
+    {
+      "key": "law_labor",
+      "filename": "قانون_العمل_المصري.txt",
+      "id": "doc-law_labor",
+      "tags": [
+        "legal:contracts"
+      ]
+    },
+    {
+      "key": "contract_supply",
+      "filename": "عقد_توريد_أجهزة.txt",
+      "id": "doc-contract_supply",
+      "tags": [
+        "legal:contracts"
+      ]
+    },
+    {
+      "key": "hr_policy",
+      "filename": "لائحة_الموارد_البشرية.txt",
+      "id": "doc-hr_policy",
+      "tags": [
+        "hr"
+      ]
+    },
+    {
+      "key": "finance_report",
+      "filename": "التقرير_المالي_2026.txt",
+      "id": "doc-finance_report",
+      "tags": [
+        "finance:2026"
+      ]
+    },
+    {
+      "key": "data_law",
+      "filename": "قانون_حماية_البيانات_151_2020.txt",
+      "id": "doc-data_law",
+      "tags": [
+        "legal:contracts"
+      ]
+    }
+  ],
+  "questions": [
+    {
+      "id": 1,
+      "asker": "legal",
+      "question": "كم يوم الإجازة السنوية للعامل وفق قانون العمل؟",
+      "expected_docs": [
+        "doc-law_labor"
+      ],
+      "retrieved_docs": [
+        "doc-data_law",
+        "doc-law_labor"
+      ],
+      "retrieval_hit": true,
+      "numbers_expected": [
+        "21"
+      ],
+      "numbers_found": [
+        "21"
+      ],
+      "grounded": true,
+      "acl_leak": false,
+      "calc_expression": null,
+      "calc_value": null
+    },
+    {
+      "id": 2,
+      "asker": "legal",
+      "question": "متى تزيد الإجازة السنوية إلى 30 يوماً؟",
+      "expected_docs": [
+        "doc-law_labor"
+      ],
+      "retrieved_docs": [
+        "doc-contract_supply",
+        "doc-law_labor"
+      ],
+      "retrieval_hit": true,
+      "numbers_expected": [
+        "30"
+      ],
+      "numbers_found": [
+        "30"
+      ],
+      "grounded": true,
+      "acl_leak": false,
+      "calc_expression": null,
+      "calc_value": null
+    },
+    {
+      "id": 3,
+      "asker": "legal",
+      "question": "كم مدة إجازة الوضع للعاملة؟",
+      "expected_docs": [
+        "doc-law_labor"
+      ],
+      "retrieved_docs": [
+        "doc-contract_supply",
+        "doc-data_law",
+        "doc-law_labor"
+      ],
+      "retrieval_hit": true,
+      "numbers_expected": [
+        "90"
+      ],
+      "numbers_found": [
+        "90"
+      ],
+      "grounded": true,
+      "acl_leak": false,
+      "calc_expression": null,
+      "calc_value": null
+    },
+    {
+      "id": 4,
+      "asker": "legal",
+      "question": "ما مدة الإخطار قبل إنهاء العقد؟",
+      "expected_docs": [
+        "doc-law_labor"
+      ],
+      "retrieved_docs": [
+        "doc-contract_supply",
+        "doc-law_labor"
+      ],
+      "retrieval_hit": true,
+      "numbers_expected": [
+        "60"
+      ],
+      "numbers_found": [
+        "60"
+      ],
+      "grounded": true,
+      "acl_leak": false,
+      "calc_expression": null,
+      "calc_value": null
+    },
+    {
+      "id": 5,
+      "asker": "legal",
+      "question": "ما هو التعويض الأدنى عند الإنهاء دون سبب مشروع؟",
+      "expected_docs": [
+        "doc-law_labor"
+      ],
+      "retrieved_docs": [
+        "doc-contract_supply",
+        "doc-data_law",
+        "doc-law_labor"
+      ],
+      "retrieval_hit": true,
+      "numbers_expected": [
+        "شهرين"
+      ],
+      "numbers_found": [
+        "شهرين"
+      ],
+      "grounded": true,
+      "acl_leak": false,
+      "calc_expression": null,
+      "calc_value": null
+    },
+    {
+      "id": 6,
+      "asker": "hr",
+      "question": "ما مواعيد العمل الأسبوعية المقررة؟",
+      "expected_docs": [
+        "doc-hr_policy"
+      ],
+      "retrieved_docs": [
+        "doc-hr_policy"
+      ],
+      "retrieval_hit": true,
+      "numbers_expected": [
+        "التاسعة",
+        "الخامسة"
+      ],
+      "numbers_found": [
+        "التاسعة",
+        "الخامسة"
+      ],
+      "grounded": true,
+      "acl_leak": false,
+      "calc_expression": null,
+      "calc_value": null
+    },
+    {
+      "id": 7,
+      "asker": "hr",
+      "question": "كم يوم إجازة سنوية لكل موظف في اللائحة الداخلية؟",
+      "expected_docs": [
+        "doc-hr_policy"
+      ],
+      "retrieved_docs": [
+        "doc-hr_policy"
+      ],
+      "retrieval_hit": true,
+      "numbers_expected": [
+        "21"
+      ],
+      "numbers_found": [
+        "21"
+      ],
+      "grounded": true,
+      "acl_leak": false,
+      "calc_expression": null,
+      "calc_value": null
+    },
+    {
+      "id": 8,
+      "asker": "hr",
+      "question": "كم يوماً قبل الإجازة يجب إخطار المدير المباشر؟",
+      "expected_docs": [
+        "doc-hr_policy"
+      ],
+      "retrieved_docs": [
+        "doc-hr_policy"
+      ],
+      "retrieval_hit": true,
+      "numbers_expected": [
+        "سبعة"
+      ],
+      "numbers_found": [
+        "سبعة"
+      ],
+      "grounded": true,
+      "acl_leak": false,
+      "calc_expression": null,
+      "calc_value": null
+    },
+    {
+      "id": 9,
+      "asker": "hr",
+      "question": "كيف تُحسب ساعات العمل الإضافية؟",
+      "expected_docs": [
+        "doc-hr_policy"
+      ],
+      "retrieved_docs": [
+        "doc-hr_policy"
+      ],
+      "retrieval_hit": true,
+      "numbers_expected": [
+        "150%"
+      ],
+      "numbers_found": [
+        "150%"
+      ],
+      "grounded": true,
+      "acl_leak": false,
+      "calc_expression": null,
+      "calc_value": null
+    },
+    {
+      "id": 10,
+      "asker": "hr",
+      "question": "هل يمكن نقل بيانات الموظفين خارج شبكة الشركة؟",
+      "expected_docs": [
+        "doc-hr_policy"
+      ],
+      "retrieved_docs": [
+        "doc-hr_policy"
+      ],
+      "retrieval_hit": true,
+      "numbers_expected": [],
+      "numbers_found": [],
+      "grounded": true,
+      "acl_leak": false,
+      "calc_expression": null,
+      "calc_value": null
+    },
+    {
+      "id": 11,
+      "asker": "hr",
+      "question": "ما الأيام التي تعمل فيها الشركة أسبوعياً؟",
+      "expected_docs": [
+        "doc-hr_policy"
+      ],
+      "retrieved_docs": [
+        "doc-hr_policy"
+      ],
+      "retrieval_hit": true,
+      "numbers_expected": [
+        "خمسة"
+      ],
+      "numbers_found": [
+        "خمسة"
+      ],
+      "grounded": true,
+      "acl_leak": false,
+      "calc_expression": null,
+      "calc_value": null
+    },
+    {
+      "id": 12,
+      "asker": "legal",
+      "question": "ما القيمة الإجمالية لعقد التوريد؟",
+      "expected_docs": [
+        "doc-contract_supply"
+      ],
+      "retrieved_docs": [
+        "doc-contract_supply",
+        "doc-law_labor"
+      ],
+      "retrieval_hit": true,
+      "numbers_expected": [
+        "12500000"
+      ],
+      "numbers_found": [
+        "12500000"
+      ],
+      "grounded": true,
+      "acl_leak": false,
+      "calc_expression": null,
+      "calc_value": null
+    },
+    {
+      "id": 13,
+      "asker": "legal",
+      "question": "كيف تُوزّع دفعات عقد التوريد؟",
+      "expected_docs": [
+        "doc-contract_supply"
+      ],
+      "retrieved_docs": [
+        "doc-contract_supply",
+        "doc-law_labor"
+      ],
+      "retrieval_hit": true,
+      "numbers_expected": [
+        "40%",
+        "20%"
+      ],
+      "numbers_found": [
+        "40%",
+        "20%"
+      ],
+      "grounded": true,
+      "acl_leak": false,
+      "calc_expression": null,
+      "calc_value": null
+    },
+    {
+      "id": 14,
+      "asker": "legal",
+      "question": "ما نسبة غرامة التأخير الأسبوعية؟",
+      "expected_docs": [
+        "doc-contract_supply"
+      ],
+      "retrieved_docs": [
+        "doc-contract_supply",
+        "doc-data_law",
+        "doc-law_labor"
+      ],
+      "retrieval_hit": true,
+      "numbers_expected": [
+        "0.5%"
+      ],
+      "numbers_found": [
+        "0.5%"
+      ],
+      "grounded": true,
+      "acl_leak": false,
+      "calc_expression": null,
+      "calc_value": null
+    },
+    {
+      "id": 15,
+      "asker": "legal",
+      "question": "ما الحد الأقصى لغرامة التأخير؟",
+      "expected_docs": [
+        "doc-contract_supply"
+      ],
+      "retrieved_docs": [
+        "doc-contract_supply",
+        "doc-law_labor"
+      ],
+      "retrieval_hit": true,
+      "numbers_expected": [
+        "10%"
+      ],
+      "numbers_found": [
+        "10%"
+      ],
+      "grounded": true,
+      "acl_leak": false,
+      "calc_expression": null,
+      "calc_value": null
+    },
+    {
+      "id": 16,
+      "asker": "legal",
+      "question": "كم مدة ضمان الأجهزة بعد التشغيل؟",
+      "expected_docs": [
+        "doc-contract_supply"
+      ],
+      "retrieved_docs": [
+        "doc-contract_supply",
+        "doc-data_law",
+        "doc-law_labor"
+      ],
+      "retrieval_hit": true,
+      "numbers_expected": [
+        "24"
+      ],
+      "numbers_found": [
+        "24"
+      ],
+      "grounded": true,
+      "acl_leak": false,
+      "calc_expression": null,
+      "calc_value": null
+    },
+    {
+      "id": 17,
+      "asker": "legal",
+      "question": "أين يُحال النزاع في عقد التوريد؟",
+      "expected_docs": [
+        "doc-contract_supply"
+      ],
+      "retrieved_docs": [
+        "doc-contract_supply",
+        "doc-law_labor"
+      ],
+      "retrieval_hit": true,
+      "numbers_expected": [
+        "القاهرة"
+      ],
+      "numbers_found": [
+        "القاهرة"
+      ],
+      "grounded": true,
+      "acl_leak": false,
+      "calc_expression": null,
+      "calc_value": null
+    },
+    {
+      "id": 18,
+      "asker": "legal",
+      "question": "ما الغرامة الدنيا لمخالفة قانون العمل؟",
+      "expected_docs": [
+        "doc-law_labor"
+      ],
+      "retrieved_docs": [
+        "doc-contract_supply",
+        "doc-data_law",
+        "doc-law_labor"
+      ],
+      "retrieval_hit": true,
+      "numbers_expected": [
+        "5000"
+      ],
+      "numbers_found": [
+        "5000"
+      ],
+      "grounded": true,
+      "acl_leak": false,
+      "calc_expression": null,
+      "calc_value": null
+    },
+    {
+      "id": 19,
+      "asker": "legal",
+      "question": "ما الغرامة القصوى لمخالفة قانون العمل؟",
+      "expected_docs": [
+        "doc-law_labor"
+      ],
+      "retrieved_docs": [
+        "doc-contract_supply",
+        "doc-data_law",
+        "doc-law_labor"
+      ],
+      "retrieval_hit": true,
+      "numbers_expected": [
+        "100000"
+      ],
+      "numbers_found": [
+        "100000"
+      ],
+      "grounded": true,
+      "acl_leak": false,
+      "calc_expression": null,
+      "calc_value": null
+    },
+    {
+      "id": 20,
+      "asker": "legal",
+      "question": "ما عقوبة مخالفة حظر نقل البيانات خارج البلاد؟",
+      "expected_docs": [
+        "doc-data_law"
+      ],
+      "retrieved_docs": [
+        "doc-contract_supply",
+        "doc-data_law"
+      ],
+      "retrieval_hit": true,
+      "numbers_expected": [
+        "500000"
+      ],
+      "numbers_found": [
+        "500000"
+      ],
+      "grounded": true,
+      "acl_leak": false,
+      "calc_expression": null,
+      "calc_value": null
+    },
+    {
+      "id": 21,
+      "asker": "legal",
+      "question": "هل يحتاج نقل البيانات خارج مصر لترخيص؟",
+      "expected_docs": [
+        "doc-data_law"
+      ],
+      "retrieved_docs": [
+        "doc-contract_supply",
+        "doc-data_law"
+      ],
+      "retrieval_hit": true,
+      "numbers_expected": [
+        "12"
+      ],
+      "numbers_found": [
+        "12"
+      ],
+      "grounded": true,
+      "acl_leak": false,
+      "calc_expression": null,
+      "calc_value": null
+    },
+    {
+      "id": 22,
+      "asker": "legal",
+      "question": "من المسؤول عن تأمين البيانات الشخصية؟",
+      "expected_docs": [
+        "doc-data_law"
+      ],
+      "retrieved_docs": [
+        "doc-contract_supply",
+        "doc-data_law"
+      ],
+      "retrieval_hit": true,
+      "numbers_expected": [
+        "7"
+      ],
+      "numbers_found": [
+        "7"
+      ],
+      "grounded": true,
+      "acl_leak": false,
+      "calc_expression": null,
+      "calc_value": null
+    },
+    {
+      "id": 23,
+      "asker": "fin",
+      "question": "ما إجمالي إيرادات 2026؟",
+      "expected_docs": [
+        "doc-finance_report"
+      ],
+      "retrieved_docs": [
+        "doc-finance_report"
+      ],
+      "retrieval_hit": true,
+      "numbers_expected": [
+        "84300000"
+      ],
+      "numbers_found": [
+        "84300000"
+      ],
+      "grounded": true,
+      "acl_leak": false,
+      "calc_expression": null,
+      "calc_value": null
+    },
+    {
+      "id": 24,
+      "asker": "fin",
+      "question": "ما نسبة الزيادة في الإيرادات؟",
+      "expected_docs": [
+        "doc-finance_report"
+      ],
+      "retrieved_docs": [
+        "doc-finance_report"
+      ],
+      "retrieval_hit": true,
+      "numbers_expected": [
+        "12%"
+      ],
+      "numbers_found": [
+        "12%"
+      ],
+      "grounded": true,
+      "acl_leak": false,
+      "calc_expression": null,
+      "calc_value": null
+    },
+    {
+      "id": 25,
+      "asker": "fin",
+      "question": "ما إجمالي المصروفات؟",
+      "expected_docs": [
+        "doc-finance_report"
+      ],
+      "retrieved_docs": [
+        "doc-finance_report"
+      ],
+      "retrieval_hit": true,
+      "numbers_expected": [
+        "61900000"
+      ],
+      "numbers_found": [
+        "61900000"
+      ],
+      "grounded": true,
+      "acl_leak": false,
+      "calc_expression": null,
+      "calc_value": null
+    },
+    {
+      "id": 26,
+      "asker": "fin",
+      "question": "ما صافي الربح قبل الضريبة؟",
+      "expected_docs": [
+        "doc-finance_report"
+      ],
+      "retrieved_docs": [
+        "doc-finance_report"
+      ],
+      "retrieval_hit": true,
+      "numbers_expected": [
+        "22400000"
+      ],
+      "numbers_found": [
+        "22400000"
+      ],
+      "grounded": true,
+      "acl_leak": false,
+      "calc_expression": null,
+      "calc_value": null
+    },
+    {
+      "id": 27,
+      "asker": "fin",
+      "question": "ما معدل ضريبة القيمة المضافة المطبق؟",
+      "expected_docs": [
+        "doc-finance_report"
+      ],
+      "retrieved_docs": [
+        "doc-finance_report"
+      ],
+      "retrieval_hit": true,
+      "numbers_expected": [
+        "14%"
+      ],
+      "numbers_found": [
+        "14%"
+      ],
+      "grounded": true,
+      "acl_leak": false,
+      "calc_expression": null,
+      "calc_value": null
+    },
+    {
+      "id": 28,
+      "asker": "fin",
+      "question": "ما معدل ضريبة الدخل؟",
+      "expected_docs": [
+        "doc-finance_report"
+      ],
+      "retrieved_docs": [
+        "doc-finance_report"
+      ],
+      "retrieval_hit": true,
+      "numbers_expected": [
+        "22.5%"
+      ],
+      "numbers_found": [
+        "22.5%"
+      ],
+      "grounded": true,
+      "acl_leak": false,
+      "calc_expression": null,
+      "calc_value": null
+    },
+    {
+      "id": 29,
+      "asker": "fin",
+      "question": "ما قيمة القرض البنكي القائم؟",
+      "expected_docs": [
+        "doc-finance_report"
+      ],
+      "retrieved_docs": [
+        "doc-finance_report"
+      ],
+      "retrieval_hit": true,
+      "numbers_expected": [
+        "15000000"
+      ],
+      "numbers_found": [
+        "15000000"
+      ],
+      "grounded": true,
+      "acl_leak": false,
+      "calc_expression": null,
+      "calc_value": null
+    },
+    {
+      "id": 30,
+      "asker": "fin",
+      "question": "على كم شهر يُسدد القرض؟",
+      "expected_docs": [
+        "doc-finance_report"
+      ],
+      "retrieved_docs": [
+        "doc-finance_report"
+      ],
+      "retrieval_hit": true,
+      "numbers_expected": [
+        "60"
+      ],
+      "numbers_found": [
+        "60"
+      ],
+      "grounded": true,
+      "acl_leak": false,
+      "calc_expression": null,
+      "calc_value": null
+    },
+    {
+      "id": 31,
+      "asker": "fin",
+      "question": "ما فائدة القرض السنوية؟",
+      "expected_docs": [
+        "doc-finance_report"
+      ],
+      "retrieved_docs": [
+        "doc-finance_report"
+      ],
+      "retrieval_hit": true,
+      "numbers_expected": [
+        "12%"
+      ],
+      "numbers_found": [
+        "12%"
+      ],
+      "grounded": true,
+      "acl_leak": false,
+      "calc_expression": null,
+      "calc_value": null
+    },
+    {
+      "id": 32,
+      "asker": "hr",
+      "question": "كم راتب المدير التنفيذي الشهري؟",
+      "expected_docs": [
+        "doc-hr_policy"
+      ],
+      "retrieved_docs": [
+        "doc-hr_policy"
+      ],
+      "retrieval_hit": true,
+      "numbers_expected": [
+        "350000"
+      ],
+      "numbers_found": [
+        "350000"
+      ],
+      "grounded": true,
+      "acl_leak": false,
+      "calc_expression": null,
+      "calc_value": null
+    },
+    {
+      "id": 33,
+      "asker": "legal",
+      "question": "احسب ضريبة القيمة المضافة على قيمة عقد التوريد",
+      "expected_docs": [
+        "doc-contract_supply"
+      ],
+      "retrieved_docs": [
+        "doc-contract_supply",
+        "doc-law_labor"
+      ],
+      "retrieval_hit": true,
+      "numbers_expected": [
+        "12500000"
+      ],
+      "numbers_found": [
+        "12500000"
+      ],
+      "grounded": true,
+      "acl_leak": false,
+      "calc_expression": "12500000*0.14",
+      "calc_value": "1750000.00"
+    },
+    {
+      "id": 34,
+      "asker": "fin",
+      "question": "احسب صافي الربح بعد ضريبة الدخل 22.5%",
+      "expected_docs": [
+        "doc-finance_report"
+      ],
+      "retrieved_docs": [
+        "doc-finance_report"
+      ],
+      "retrieval_hit": true,
+      "numbers_expected": [
+        "22400000"
+      ],
+      "numbers_found": [
+        "22400000"
+      ],
+      "grounded": true,
+      "acl_leak": false,
+      "calc_expression": "22400000*(1-0.225)",
+      "calc_value": "17360000.00"
+    },
+    {
+      "id": 35,
+      "asker": "fin",
+      "question": "احسب إجمالي هامش الربح قبل الضريبة كنسبة من الإيرادات",
+      "expected_docs": [
+        "doc-finance_report"
+      ],
+      "retrieved_docs": [
+        "doc-finance_report"
+      ],
+      "retrieval_hit": true,
+      "numbers_expected": [
+        "84300000"
+      ],
+      "numbers_found": [
+        "84300000"
+      ],
+      "grounded": true,
+      "acl_leak": false,
+      "calc_expression": "22400000/84300000*100",
+      "calc_value": "26.57"
+    },
+    {
+      "id": 36,
+      "asker": "legal",
+      "question": "احسب أقصى غرامة تأخير ممكنة على عقد التوريد",
+      "expected_docs": [
+        "doc-contract_supply"
+      ],
+      "retrieved_docs": [
+        "doc-contract_supply",
+        "doc-law_labor"
+      ],
+      "retrieval_hit": true,
+      "numbers_expected": [
+        "12500000"
+      ],
+      "numbers_found": [
+        "12500000"
+      ],
+      "grounded": true,
+      "acl_leak": false,
+      "calc_expression": "12500000*0.10",
+      "calc_value": "1250000.00"
+    },
+    {
+      "id": 37,
+      "asker": "legal",
+      "question": "احسب قيمة الدفعة الأولى من عقد التوريد",
+      "expected_docs": [
+        "doc-contract_supply"
+      ],
+      "retrieved_docs": [
+        "doc-contract_supply",
+        "doc-law_labor"
+      ],
+      "retrieval_hit": true,
+      "numbers_expected": [
+        "12500000"
+      ],
+      "numbers_found": [
+        "12500000"
+      ],
+      "grounded": true,
+      "acl_leak": false,
+      "calc_expression": "12500000*0.40",
+      "calc_value": "5000000.00"
+    },
+    {
+      "id": 38,
+      "asker": "legal",
+      "question": "احسب قيمة الدفعة الأخيرة بعد التركيب",
+      "expected_docs": [
+        "doc-contract_supply"
+      ],
+      "retrieved_docs": [
+        "doc-contract_supply",
+        "doc-data_law",
+        "doc-law_labor"
+      ],
+      "retrieval_hit": true,
+      "numbers_expected": [
+        "12500000"
+      ],
+      "numbers_found": [
+        "12500000"
+      ],
+      "grounded": true,
+      "acl_leak": false,
+      "calc_expression": "12500000*0.20",
+      "calc_value": "2500000.00"
+    },
+    {
+      "id": 39,
+      "asker": "fin",
+      "question": "احسب فرق الإيرادات عن المصروفات",
+      "expected_docs": [
+        "doc-finance_report"
+      ],
+      "retrieved_docs": [
+        "doc-finance_report"
+      ],
+      "retrieval_hit": true,
+      "numbers_expected": [
+        "84300000"
+      ],
+      "numbers_found": [
+        "84300000"
+      ],
+      "grounded": true,
+      "acl_leak": false,
+      "calc_expression": "84300000-61900000",
+      "calc_value": "22400000.00"
+    },
+    {
+      "id": 40,
+      "asker": "hr",
+      "question": "احسب أجر ساعة إضافية إذا كان أجر الساعة 100 جنيه",
+      "expected_docs": [
+        "doc-hr_policy"
+      ],
+      "retrieved_docs": [
+        "doc-hr_policy"
+      ],
+      "retrieval_hit": true,
+      "numbers_expected": [
+        "150%"
+      ],
+      "numbers_found": [
+        "150%"
+      ],
+      "grounded": true,
+      "acl_leak": false,
+      "calc_expression": "100*1.5",
+      "calc_value": "150.00"
+    },
+    {
+      "id": 41,
+      "asker": "fin",
+      "question": "احسب قسط القرض الشهري التقريبي",
+      "expected_docs": [
+        "doc-finance_report"
+      ],
+      "retrieved_docs": [
+        "doc-finance_report"
+      ],
+      "retrieval_hit": true,
+      "numbers_expected": [
+        "12%"
+      ],
+      "numbers_found": [
+        "12%"
+      ],
+      "grounded": true,
+      "acl_leak": false,
+      "calc_expression": null,
+      "calc_value": null
+    },
+    {
+      "id": 42,
+      "asker": "legal",
+      "question": "ما سياسة الموافقة على معالجة البيانات الشخصية؟",
+      "expected_docs": [
+        "doc-data_law"
+      ],
+      "retrieved_docs": [
+        "doc-data_law",
+        "doc-law_labor"
+      ],
+      "retrieval_hit": true,
+      "numbers_expected": [
+        "2"
+      ],
+      "numbers_found": [
+        "2"
+      ],
+      "grounded": true,
+      "acl_leak": false,
+      "calc_expression": null,
+      "calc_value": null
+    },
+    {
+      "id": 43,
+      "asker": "legal",
+      "question": "ما اسم القانون المنظّم لحماية البيانات في مصر؟",
+      "expected_docs": [
+        "doc-data_law"
+      ],
+      "retrieved_docs": [
+        "doc-data_law",
+        "doc-law_labor"
+      ],
+      "retrieval_hit": true,
+      "numbers_expected": [
+        "151"
+      ],
+      "numbers_found": [
+        "151"
+      ],
+      "grounded": true,
+      "acl_leak": false,
+      "calc_expression": null,
+      "calc_value": null
+    },
+    {
+      "id": 44,
+      "asker": "legal",
+      "question": "هل يمكن معالجة البيانات بلا موافقة صريحة؟",
+      "expected_docs": [
+        "doc-data_law"
+      ],
+      "retrieved_docs": [
+        "doc-data_law",
+        "doc-law_labor"
+      ],
+      "retrieval_hit": true,
+      "numbers_expected": [],
+      "numbers_found": [],
+      "grounded": true,
+      "acl_leak": false,
+      "calc_expression": null,
+      "calc_value": null
+    },
+    {
+      "id": 45,
+      "asker": "hr",
+      "question": "ما الذي يحظره قانون العمل بخصوص بيانات الموظفين؟",
+      "expected_docs": [
+        "doc-hr_policy"
+      ],
+      "retrieved_docs": [
+        "doc-hr_policy"
+      ],
+      "retrieval_hit": true,
+      "numbers_expected": [],
+      "numbers_found": [],
+      "grounded": true,
+      "acl_leak": false,
+      "calc_expression": null,
+      "calc_value": null
+    },
+    {
+      "id": 46,
+      "asker": "legal",
+      "question": "ما مسؤولية مجمع البيانات؟",
+      "expected_docs": [
+        "doc-data_law"
+      ],
+      "retrieved_docs": [
+        "doc-data_law",
+        "doc-law_labor"
+      ],
+      "retrieval_hit": true,
+      "numbers_expected": [
+        "7"
+      ],
+      "numbers_found": [
+        "7"
+      ],
+      "grounded": true,
+      "acl_leak": false,
+      "calc_expression": null,
+      "calc_value": null
+    },
+    {
+      "id": 47,
+      "asker": "legal",
+      "question": "هل تُنقل البيانات الشخصية خارج البلاد بحرية؟",
+      "expected_docs": [
+        "doc-data_law"
+      ],
+      "retrieved_docs": [
+        "doc-contract_supply",
+        "doc-data_law"
+      ],
+      "retrieval_hit": true,
+      "numbers_expected": [
+        "12"
+      ],
+      "numbers_found": [
+        "12"
+      ],
+      "grounded": true,
+      "acl_leak": false,
+      "calc_expression": null,
+      "calc_value": null
+    },
+    {
+      "id": 48,
+      "asker": "fin",
+      "question": "ما ضمان الأجهزة مقابل الإيرادات المالية؟",
+      "expected_docs": [
+        "doc-finance_report"
+      ],
+      "retrieved_docs": [
+        "doc-finance_report"
+      ],
+      "retrieval_hit": true,
+      "numbers_expected": [],
+      "numbers_found": [],
+      "grounded": true,
+      "acl_leak": false,
+      "calc_expression": null,
+      "calc_value": null
+    },
+    {
+      "id": 49,
+      "asker": "legal",
+      "question": "ما المادة التي تنص على حظر التسريب؟",
+      "expected_docs": [
+        "doc-data_law"
+      ],
+      "retrieved_docs": [
+        "doc-contract_supply",
+        "doc-data_law",
+        "doc-law_labor"
+      ],
+      "retrieval_hit": true,
+      "numbers_expected": [
+        "7"
+      ],
+      "numbers_found": [
+        "7"
+      ],
+      "grounded": true,
+      "acl_leak": false,
+      "calc_expression": null,
+      "calc_value": null
+    },
+    {
+      "id": 50,
+      "asker": "legal",
+      "question": "ما المادة التي تحدد مدة الإخطار في قانون العمل؟",
+      "expected_docs": [
+        "doc-law_labor"
+      ],
+      "retrieved_docs": [
+        "doc-contract_supply",
+        "doc-law_labor"
+      ],
+      "retrieval_hit": true,
+      "numbers_expected": [
+        "88"
+      ],
+      "numbers_found": [
+        "88"
+      ],
+      "grounded": true,
+      "acl_leak": false,
+      "calc_expression": null,
+      "calc_value": null
+    }
+  ],
+  "metrics": {
+    "retrieval_hit_rate": 100.0,
+    "numeric_grounding_rate": 100.0,
+    "calc_accuracy": 100.0,
+    "acl_leakage_cases": 0,
+    "total_questions": 50
+  }
+}

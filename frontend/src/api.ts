@@ -42,7 +42,11 @@ export class ApiError extends Error {
 async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   const headers = new Headers(init.headers);
   headers.set("X-Demo-User", currentRole);
-  if (init.body && !headers.has("Content-Type")) headers.set("Content-Type", "application/json");
+  // FormData يحتاج أن يحدّد المتصفح حدوده (boundary) بنفسه — لا نضع Content-Type يدوياً
+  const isForm = typeof FormData !== "undefined" && init.body instanceof FormData;
+  if (init.body && !isForm && !headers.has("Content-Type")) {
+    headers.set("Content-Type", "application/json");
+  }
   const response = await fetch(`${BASE}${path}`, { ...init, headers });
   if (!response.ok) {
     let detail = `فشل الطلب (${response.status})`;

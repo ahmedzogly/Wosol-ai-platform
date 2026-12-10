@@ -251,7 +251,7 @@ def current_user(request: Request) -> CurrentUser:
 
 # --------------------------------------------------------------------------
 app = FastAPI(
-    title="Sovereign B2B AI Agent Platform",
+    title="Wosol AI — وصول · Enterprise AI Platform",
     version="1.0.0",
     description="عقود: contracts/openapi.yaml · الضوابط: security/GUARDRAILS.md",
 )

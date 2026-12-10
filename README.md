@@ -1,4 +1,8 @@
-# Sovereign B2B AI Agent Platform — منصة الوكلاء السيادية
+# وصول | Wosol AI — منصة الذكاء الاصطناعي المؤسسية
+
+> **وصول** مساعد مؤسسي عربي: يسأل الموظف مستندات إدارته ويحصل على إجابة موثّقة
+> بمصادرها، مع اعتماد بشري للإجراءات الحساسة وسجل تدقيق قابل للفحص.
+> `SovereignEG` و`vLLM` مزوّدان للنماذج فقط — لا هوية للمنصة.
 > **المرحلة الحالية: v1.0.0-rc1 — كل الوكلاء سلّموا، والدمج تم بمراجعة Agent 00.**
 > 107 اختباراً آلياً ناجحاً · Golden Set 50 سؤالاً (100% استرجاع، 0 تسريب صلاحيات) · تقرير التوقيع: `docs/SIGN_OFF.md`
 > B2B AI agent platform for Arabic documents — sovereign, on-prem/air-gapped, model-agnostic.
@@ -18,7 +22,7 @@
 
 ## 2. هيكل المستودع
 ```
-sovereign-ai-platform/
+wosol-ai-platform/
 ├── contracts/            # 👑 Agent 00 — عقود مجمّدة
 ├── security/             # 👑 00 + 🛡️ 01
 ├── infra/                # 🛡️ Agent 01 (compose helpers, nginx, keycloak, seed.sql)

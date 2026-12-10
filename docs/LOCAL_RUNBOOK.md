@@ -1,4 +1,4 @@
-# دليل التشغيل المحلي — منصة الذكاء الاصطناعي السيادية
+# دليل التشغيل المحلي — وصول | Wosol AI
 
 **الإصدار:** `v1.0.0-final` · **آخر تحديث:** 2026-12-10
 
@@ -10,7 +10,7 @@
 ## 0) الطريق السريع (أمر واحد)
 
 ```bash
-git clone <repo> sovereign-ai-platform && cd sovereign-ai-platform
+git clone <repo> wosol-ai-platform && cd wosol-ai-platform
 bash scripts/local_quickstart.sh
 ```
 

@@ -181,7 +181,7 @@ preflight="$(curl -s -o /dev/null -w '%{http_code}' -X OPTIONS "$API_URL/v1/sear
 cat <<SUMMARY | tee -a "$LOG"
 
 ────────────────────────────────────────────────────────────────
-  المنصة جاهزة محلياً
+  وصول | Wosol AI — جاهزة محلياً
 ────────────────────────────────────────────────────────────────
   الواجهة البرمجية : $API_URL          (توثيق: $API_URL/docs)
   الواجهة العربية  : http://localhost:4173   (أو http://localhost:${PUBLIC_PORT:-8080} مع Docker)

@@ -3,60 +3,88 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%231f4e79'/%3E%3Cpath d='M32 14l4.6 11.4L48 30l-11.4 4.6L32 46l-4.6-11.4L16 30l11.4-4.6z' fill='%23fff'/%3E%3C/svg%3E" />
-  <title>منصة الذكاء الاصطناعي السيادية</title>
-  <meta name="description" content="مساحة عمل عربية آمنة ولوحة تحكم سيادية" />
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230F5132'/%3E%3Cpath d='M18 44V20h6l16 15V20h6v24h-6L24 29v15z' fill='%23fff'/%3E%3C/svg%3E" />
+  <title>وصول | Wosol AI</title>
+  <meta name="description" content="وصول — مساعد المؤسسة العربي: اسأل مستنداتك واحصل على إجابات موثّقة." />
 </head>
 <body>
   <header class="topbar">
-    <h1>منصة الذكاء الاصطناعي السيادية</h1>
-    <span class="badge">v1.0.0-final</span>
-    <div class="tabs" role="tablist">
-      <button role="tab" aria-selected="true" data-tab="workspace">مساحة العمل</button>
-      <button role="tab" aria-selected="false" data-tab="admin">لوحة الإدارة والسيادة</button>
+    <div class="brand">
+      <span class="mark" aria-hidden="true">
+        <svg viewBox="0 0 64 64" width="26" height="26"><rect width="64" height="64" rx="14" fill="#fff" opacity=".16"/><path d="M18 44V20h6l16 15V20h6v24h-6L24 29v15z" fill="#fff"/></svg>
+      </span>
+      <span class="brand-text">
+        <b>وصول</b>
+        <small>Wosol AI</small>
+      </span>
     </div>
+
+    <nav class="tabs" role="tablist">
+      <button role="tab" aria-selected="true" data-tab="workspace">مساحة العمل</button>
+      <button role="tab" aria-selected="false" data-tab="admin">لوحة الإدارة</button>
+    </nav>
+
     <div class="spacer"></div>
-    <label class="muted" style="color:#dbeeff;font-size:.8rem">الهوية (تطوير)</label>
-    <select id="role-select" aria-label="الهوية"></select>
+
+    <div class="role-picker">
+      <label class="role-label" for="role-select">الإدارة</label>
+      <select id="role-select" aria-label="اختيار الإدارة"></select>
+    </div>
   </header>
 
   <main>
     <!-- ============================ مساحة العمل ============================ -->
     <section id="view-workspace">
-      <div class="grid-2">
-        <div class="card">
-          <h2><span class="dot"></span> المحادثة</h2>
-          <div class="chat-log" id="chat-log" aria-live="polite">
-            <div class="msg assistant">اسأل عن عقودك ولوائحك بالعربية. كل رقم في الإجابة موثّق من مستنداتك أو من أداة حساب حتمية.</div>
+      <nav class="sidenav" aria-label="أقسام مساحة العمل">
+        <button class="active" data-pane="chat">المحادثة</button>
+        <button data-pane="docs">المستندات</button>
+      </nav>
+
+      <div class="workspace">
+        <!-- المحادثة -->
+        <div class="card" id="pane-chat">
+          <div class="card-head">
+            <h2>المحادثة</h2>
           </div>
-          <div class="row" style="margin-top:12px">
-            <textarea id="chat-input" rows="2" placeholder="مثال: ما غرامة التأخير لو تأخر المورد 4 أسابيع في شحنة قيمتها 800 ألف؟"></textarea>
-          </div>
-          <div class="row" style="margin-top:10px">
-            <button class="primary" id="chat-send">إرسال</button>
-            <button class="ghost" id="export-xlsx">تنزيل Excel</button>
-            <button class="ghost" id="export-pdf">تنزيل PDF</button>
-            <span class="muted" style="font-size:.8rem;margin-inline-start:auto">التصدير يحمل ختم سجل التدقيق</span>
+          <div class="chat-log" id="chat-log" aria-live="polite"></div>
+
+          <div class="composer">
+            <textarea id="chat-input" rows="2" placeholder="اكتب سؤالك حول مستندات وبيانات إدارتك..."></textarea>
+            <div class="composer-actions">
+              <button class="primary" id="chat-send">إرسال</button>
+              <button class="ghost" id="export-xlsx">تصدير Excel</button>
+              <button class="ghost" id="export-pdf">تصدير PDF</button>
+            </div>
           </div>
         </div>
 
-        <div style="display:grid;gap:18px;align-content:start">
-          <div class="card">
-            <h2><span class="dot"></span> رفع مستند</h2>
-            <form id="upload-form" class="list">
+        <!-- المستندات + المصادر -->
+        <div class="side-col">
+          <div class="card" id="pane-docs">
+            <div class="card-head"><h2>رفع مستند</h2></div>
+            <form id="upload-form" class="stack">
               <input type="file" id="upload-file" accept=".pdf,.docx,.xlsx,.csv,.txt" />
-              <input type="text" id="upload-tags" placeholder="وسوم الصلاحيات (مثال: hr أو finance:2026)" />
-              <label class="muted" style="font-size:.8rem">تاريخ السريان (اختياري)</label>
+              <input type="text" id="upload-tags" placeholder="القسم المسموح له (مثال: hr)" />
+              <label class="field-label" for="upload-date">تاريخ السريان</label>
               <input type="date" id="upload-date" />
-              <button class="primary" type="submit">رفع وفهرسة</button>
-              <small class="muted">PDF نصي · DOCX · XLSX · CSV · TXT — حتى 25MB. الملفات المشفّرة تُرفض برسالة واضحة.</small>
+              <button class="primary" type="submit">رفع مستند</button>
+              <small class="hint">PDF · DOCX · XLSX · CSV · TXT — حتى 25 ميجابايت</small>
             </form>
           </div>
 
           <div class="card">
-            <h2><span class="dot"></span> الموافقات البشرية (HITL)</h2>
-            <div class="row" style="margin-bottom:10px">
-              <button class="ghost" id="hitl-request">طلب موافقة تجريبي</button>
+            <div class="card-head">
+              <h2>المصادر المعتمدة</h2>
+              <button class="link" id="drawer-open" hidden>عرض الكل</button>
+            </div>
+            <div class="list sources-list" id="sources-inline">
+              <p class="empty">لم تُستخدم مصادر بعد.</p>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <h2>اعتماد الإجراء</h2>
             </div>
             <div class="list hitl-list"></div>
           </div>
@@ -66,54 +94,61 @@
 
     <!-- =========================== لوحة الإدارة =========================== -->
     <section id="view-admin" hidden>
-      <div class="card">
-        <h2><span class="dot"></span> مؤشرات التشغيل</h2>
-        <div class="kpi" id="kpi"></div>
-      </div>
+      <div class="kpi" id="kpi"></div>
 
       <div class="card">
-        <h2><span class="dot"></span> المزوّدون والمسارات السيادية</h2>
+        <div class="card-head">
+          <h2>مزوّدو الذكاء الاصطناعي</h2>
+          <button class="ghost" id="provider-toggle">إضافة مزوّد</button>
+        </div>
         <table>
-          <thead><tr><th>المزوّد</th><th>الرابط</th><th>السيادة</th><th>الحالة</th><th>المفتاح</th><th>إجراءات</th></tr></thead>
+          <thead>
+            <tr><th>المزوّد</th><th>الرابط</th><th>السيادة</th><th>الحالة</th><th>إجراءات</th></tr>
+          </thead>
           <tbody id="providers"></tbody>
         </table>
-      </div>
 
-      <div class="card">
-        <h2><span class="dot"></span> تسجيل مزوّد متوافق مع OpenAI</h2>
-        <form id="provider-form" class="row">
-          <input type="text" id="p-slug" placeholder="slug (a-z-)" required pattern="[a-z0-9\-]{2,40}" />
-          <input type="text" id="p-name" placeholder="الاسم الظاهر" required />
+        <form id="provider-form" class="row provider-form" hidden>
+          <input type="text" id="p-slug" placeholder="المعرّف (a-z-)" required pattern="[a-z0-9\-]{2,40}" />
+          <input type="text" id="p-name" placeholder="الاسم" required />
           <input type="text" id="p-url" placeholder="https://host/v1" required />
-          <input type="text" id="p-key" placeholder="api_key" required minlength="8" />
+          <input type="text" id="p-key" placeholder="المفتاح" required minlength="8" />
           <select id="p-tier">
             <option value="egypt_sovereign">مصري سيادي</option>
             <option value="air_gapped">معزول شبكياً</option>
             <option value="global_cloud">سحابة عالمية</option>
           </select>
-          <button class="primary" type="submit">تسجيل</button>
+          <button class="primary" type="submit">حفظ</button>
         </form>
-        <small class="muted">المفتاح يُخزَّن مختوماً AES-256-GCM ولا يظهر مرة أخرى في أي استجابة.</small>
       </div>
 
       <div class="card">
-        <h2><span class="dot"></span> سجل التدقيق المشفّر
-          <button class="ghost" id="verify-chain" style="margin-inline-start:auto;padding:4px 12px">التحقق من سلامة السلسلة</button>
-          <span id="chain-result" class="chip"></span>
-        </h2>
+        <div class="card-head"><h2>توجيه النماذج</h2></div>
         <table>
-          <thead><tr><th>#</th><th>الحدث</th><th>النموذج</th><th>السيادة</th><th>التكلفة (ج.م)</th><th>التجزئة</th></tr></thead>
+          <thead><tr><th>المهمة</th><th>المزوّد المفضّل</th><th>البديل</th></tr></thead>
+          <tbody id="routing"></tbody>
+        </table>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <h2>سجل التدقيق</h2>
+          <span id="chain-result" class="chip"></span>
+          <button class="ghost" id="verify-chain">فحص سلامة السجل</button>
+        </div>
+        <table>
+          <thead><tr><th>#</th><th>الحدث</th><th>النموذج</th><th>السيادة</th><th>التكلفة (ج.م)</th></tr></thead>
           <tbody id="audit"></tbody>
         </table>
       </div>
     </section>
   </main>
 
-  <!-- Citations Drawer -->
+  <!-- المصادر -->
   <aside class="drawer" id="drawer" hidden aria-label="المصادر">
-    <div class="row" style="justify-content:space-between;margin-bottom:12px">
-      <h2 style="margin:0;font-size:1rem;color:var(--navy)">المصادر المسترجعة</h2>
-      <button class="ghost" id="drawer-close" style="padding:3px 12px">إغلاق</button>
+    <div class="card-head">
+      <h2>المصادر المعتمدة</h2>
+      <button class="ghost" id="drawer-close">إغلاق</button>
     </div>
     <div class="drawer-body list"></div>
   </aside>

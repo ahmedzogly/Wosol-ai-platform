@@ -59,7 +59,9 @@ GENERAL = "general"
 CALC = "calc"
 
 _MONEY_WORDS = ("جنيه", "ج.م", "مبلغ", "راتب", "قسط", "ضريبة", "قيمة مضافة", "تكلفة", "إجمالي", "ميزانية")
-_CALC_WORDS = ("احسب", "كم", "ناتج", "ضرب", "قسمة", "نسبة")
+# «كم» وحدها استفهام عددي لا طلب حساب: لا تُصنَّف حساباً إلا مع تعبير فعلي،
+# وإلا فُقد الاسترجاع في أسئلة مثل «كم مدة الإجازة المرضية؟».
+_CALC_WORDS = ("احسب", "ناتج", "ضرب", "قسمة", "نسبة", "معادلة")
 _CONTRACT_WORDS = ("عقد", "مادة", "بند", "شرط", "غرامة", "تحكيم", "التزام")
 
 
@@ -77,7 +79,8 @@ def plan(message: str) -> AgentPlan:
     """تخطيط حتمي (deterministic) — لا يعتمد على النموذج في الأمان أو الحساب."""
     text = message.strip()
     is_money = any(w in text for w in _MONEY_WORDS)
-    wants_calc = any(w in text for w in _CALC_WORDS) or bool(re.search(r"\d\s*[+\-*/]\s*\d", text))
+    has_expr_pattern = bool(re.search(r"\d\s*[+\-*/]\s*\d", text))
+    wants_calc = any(w in text for w in _CALC_WORDS) or has_expr_pattern
     is_contract = any(w in text for w in _CONTRACT_WORDS)
     expr = _extract_expression(text) if (wants_calc or is_money) else None
 
@@ -87,7 +90,9 @@ def plan(message: str) -> AgentPlan:
     elif is_contract:
         intent = CONTRACT
     elif wants_calc and not expr:
-        intent = CALC      # طلب حساب بلا تعبير ⇒ نطلب التعبير ولا نخمّن
+        # طلب حساب صريح بلا تعبير ⇒ نطلب التعبير ولا نخمّن.
+        # أما سؤال معلوماتي عددي («كم…؟») فيبقى عاماً ويستفيد من الاسترجاع.
+        intent = CALC if not is_contract else CONTRACT
     else:
         intent = GENERAL
 
@@ -320,20 +325,21 @@ class SovereignAgent:
         """
         parts: list[str] = []
         if tool_value is not None:
-            parts.append(f"القيمة المحسوبة (أداة حتمية، Decimal): {tool_value}")
+            # لغة تنفيذية: القيمة تُعرض كنتيجة، لا كـ"أداة حتمية/Decimal"
+            parts.append(f"القيمة المحسوبة: {tool_value}")
         if hits:
             # لا نكتب عدد المصادر كرقم: أي رقم في النص يجب أن يكون مسنداً،
             # والعدد ليس ادعاءً من المستند. مراجع الاستشهاد [n] مستثناة من الفحص.
-            # WP-4: بدل إدراج أسماء الملفات فقط، نعرض **مقتطفاً حرفياً** من كل مصدر
-            # حتى تبقى الإجابة مفيدة بلا نموذج حي، مع الاستشهاد [n] نفسه.
-            parts.append("من المستندات المسترجعة:")
+            # نعرض مقتطفاً حرفياً من كل مصدر مع الاستشهاد [n] ليبقى الجواب مفيداً.
+            parts.append("المستندات ذات الصلة:")
             for i, h in enumerate(hits, start=1):
                 snippet = " ".join(str(getattr(h, "snippet", "") or "").split())
                 label = getattr(h, "filename", "مستند")
+                page = getattr(h, "page", None)
+                ref = f"{label}، ص{page}" if page not in (None, "") else label
                 if len(snippet) > 240:
                     snippet = snippet[:240].rstrip() + "…"
-                parts.append(f"[{i}] {label}: {snippet}" if snippet else f"[{i}] {label}")
-            parts.append("لم أُدرج أي رقم غير مستخرج من المصادر أو من الأداة الحتمية.")
+                parts.append(f"[{i}] {ref}: {snippet}" if snippet else f"[{i}] {ref}")
         if not parts:
             return "لا توجد معلومات كافية في المستندات المتاحة."
         return "\n".join(parts)

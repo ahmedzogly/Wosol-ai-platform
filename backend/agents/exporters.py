@@ -31,6 +31,10 @@ ARABIC_FONT_CANDIDATES = (
 )
 
 
+# هوية المنصة في مخرجات التصدير (لا اسم أي مزوّد — المزوّد شأن لوحة الإدارة)
+REPORT_LETTERHEAD = "منصة وصول — تقرير موثّق"
+
+
 @dataclass
 class ExportBundle:
     """كل ما يحتاجه ملف التصدير — بلا أي اتصال بقاعدة البيانات."""
@@ -73,20 +77,26 @@ def to_xlsx(bundle: ExportBundle) -> bytes:
     thin = Side(style="thin", color="B7C9DB")
     border = Border(left=thin, right=thin, top=thin, bottom=thin)
 
-    ws["A1"] = bundle.title
-    ws["A1"].font = Font(bold=True, size=15, color="1F4E79")
-    ws.merge_cells(start_row=1, start_column=1, end_row=1,
-                   end_column=max(len(bundle.columns), 4))
+    ncols = max(len(bundle.columns), 4)
+    # الصف 1: ترويسة المنصة · الصف 2: عنوان التقرير · الصف 3: البيانات الوصفية
+    ws["A1"] = REPORT_LETTERHEAD
+    ws["A1"].font = Font(bold=True, size=10, color="1F4E79")
+    ws.merge_cells(start_row=1, start_column=1, end_row=1, end_column=ncols)
     ws["A1"].alignment = Alignment(horizontal="right")
 
-    meta_row = 2
-    ws[f"A{meta_row}"] = (f"المستأجر: {bundle.tenant_id} · بواسطة: {bundle.generated_by} · "
-                          f"التاريخ: {bundle.generated_at:%Y-%m-%d %H:%M} UTC")
-    ws[f"A{meta_row}"].font = Font(size=10, color="555555")
-    ws[f"A{meta_row}"].alignment = Alignment(horizontal="right")
+    ws["A2"] = bundle.title
+    ws["A2"].font = Font(bold=True, size=15, color="1F4E79")
+    ws.merge_cells(start_row=2, start_column=1, end_row=2, end_column=ncols)
+    ws["A2"].alignment = Alignment(horizontal="right")
+
+    ws["A3"] = (f"المستأجر: {bundle.tenant_id} · بواسطة: {bundle.generated_by} · "
+                f"التاريخ: {bundle.generated_at:%Y-%m-%d %H:%M} UTC")
+    ws["A3"].font = Font(size=10, color="555555")
+    ws.merge_cells(start_row=3, start_column=1, end_row=3, end_column=ncols)
+    ws["A3"].alignment = Alignment(horizontal="right")
 
     # جدول النتائج
-    start = 4
+    start = 5
     for j, col in enumerate(bundle.columns or ["البند", "القيمة"], start=1):
         c = ws.cell(row=start, column=j, value=col)
         c.fill, c.font, c.border = header_fill, header_font, border
@@ -168,6 +178,8 @@ def _html(bundle: ExportBundle) -> str:
 @page {{ size: A4; margin: 18mm 16mm; }}
 body {{ font-family: 'Arabic', 'DejaVu Sans', sans-serif; font-size: 11.5pt; color:#1b1b1b; }}
 h1 {{ font-size: 17pt; color:#1F4E79; border-bottom:2px solid #1F4E79; padding-bottom:6px; }}
+.letterhead {{ font-size:10pt; color:#1F4E79; letter-spacing:.2px;
+  border-bottom:1px solid #B7C9DB; padding-bottom:4px; margin-bottom:10px; }}
 .meta {{ font-size:9.5pt; color:#555; margin-bottom:12px; }}
 .answer {{ background:#F2F7FB; border-right:4px solid #1F4E79; padding:10px 12px; margin:12px 0; white-space:pre-wrap; }}
 table {{ width:100%; border-collapse:collapse; margin:10px 0; }}
@@ -176,6 +188,7 @@ td {{ border:1px solid #B7C9DB; padding:6px; text-align:right; }}
 ul {{ padding-right:18px; }}
 .stamp {{ margin-top:18px; font-size:9pt; color:#666; border-top:1px dashed #bbb; padding-top:6px; }}
 </style></head><body>
+<div class="letterhead">{_esc(REPORT_LETTERHEAD)}</div>
 <h1>{_esc(bundle.title)}</h1>
 <div class="meta">المستأجر: {_esc(bundle.tenant_id)} · بواسطة: {_esc(bundle.generated_by)} ·
 التاريخ: {bundle.generated_at:%Y-%m-%d %H:%M} UTC · تكلفة الاستعلام: {bundle.cost_egp:.4f} ج.م</div>
@@ -228,7 +241,9 @@ def _pdf_fallback(bundle: ExportBundle) -> bytes:
     buf = io.BytesIO()
     doc = SimpleDocTemplate(buf, pagesize=A4, rightMargin=16 * mm, leftMargin=16 * mm,
                             topMargin=16 * mm, bottomMargin=16 * mm)
-    story = [Paragraph(shape(bundle.title), title), Spacer(1, 6)]
+    letterhead = ParagraphStyle("lh", parent=body, fontSize=9, textColor="#1F4E79")
+    story = [Paragraph(shape(REPORT_LETTERHEAD), letterhead), Spacer(1, 4),
+             Paragraph(shape(bundle.title), title), Spacer(1, 6)]
     story.append(Paragraph(shape(f"المستأجر: {bundle.tenant_id} — بواسطة: {bundle.generated_by}"), body))
     story.append(Spacer(1, 8))
     for chunk in (bundle.answer or "").split("\n"):

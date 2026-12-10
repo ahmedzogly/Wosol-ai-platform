@@ -365,7 +365,8 @@ def gate_smoke_offline() -> dict[str, Any]:
 # ===========================================================================
 # بوابة 2: golden-live (50 + 15 عدائية، ضد PostgreSQL + نماذج حقيقية)
 # ===========================================================================
-def gate_golden_live(*, live: bool, limit: int | None = None) -> dict[str, Any]:
+def gate_golden_live(*, live: bool, limit: int | None = None,
+                     out_path: str | None = None) -> dict[str, Any]:
     spec = json.loads(ADVERSARIAL_FILE.read_text(encoding="utf-8"))
     env = Env(live=live)
     env.register_providers()
@@ -505,7 +506,8 @@ def gate_golden_live(*, live: bool, limit: int | None = None) -> dict[str, Any]:
         "details": [r.__dict__ for r in results],
     }
     REPORTS.mkdir(exist_ok=True)
-    out = REPORTS / ("golden_live_report.json" if live else "golden_live_report.simulation.json")
+    out = Path(out_path) if out_path else (
+        REPORTS / ("golden_live_report.json" if live else "golden_live_report.simulation.json"))
     out.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
     return report
 
@@ -676,19 +678,35 @@ def gate_live_probe() -> dict[str, Any]:
     return out
 
 
+class LiveAuthError(RuntimeError):
+    """المزوّد رفض المصادقة (401/403): المفتاح غير صالح أو منتهٍ — لا نُكمل بقياس زائف."""
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--gate", choices=["smoke-offline", "golden-live", "live-probe"], required=True)
     ap.add_argument("--live", action="store_true", help="استخدم SovereignEG الحقيقي")
+    ap.add_argument("--out", default=None, help="مسار تقرير مخصص (افتراضي: تقرير البوابة)")
     ap.add_argument("--limit", type=int, default=None)
     args = ap.parse_args()
 
+    if args.out:
+        Path(args.out).parent.mkdir(parents=True, exist_ok=True)
     if args.gate == "smoke-offline":
         report = gate_smoke_offline()
     elif args.gate == "live-probe":
         report = gate_live_probe()
     else:
-        report = gate_golden_live(live=args.live, limit=args.limit)
+        try:
+            report = gate_golden_live(live=args.live, limit=args.limit, out_path=args.out)
+        except Exception as exc:  # noqa: BLE001
+            status = getattr(getattr(exc, "response", None), "status_code", None)
+            if status in (401, 403):
+                print("✗ رفض SovereignEG المصادقة (HTTP %d)." % status, file=sys.stderr)
+                print("  تحقّق أن SOVEREIGNEG_API_KEY صالح وأن SOVEREIGNEG_BASE_URL صحيح.", file=sys.stderr)
+                print(f"  الطلب: {getattr(getattr(exc, 'request', None), 'url', '?')}", file=sys.stderr)
+                return 2
+            raise
         report.pop("details", None)
     print(json.dumps(report, ensure_ascii=False, indent=2))
     return 0

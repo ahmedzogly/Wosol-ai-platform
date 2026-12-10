@@ -1,0 +1,35 @@
+{
+  "agent_id": "Agent-04-AgenticCore",
+  "phase": "P2",
+  "branch": "feat/agents-v1",
+  "deliverables": [
+    "backend/agents/pii.py",
+    "backend/agents/tools/calc.py",
+    "backend/agents/graph.py",
+    "backend/app.py",
+    "backend/web/index.html",
+    "backend/tests/agents/test_guardrails_tools.py"
+  ],
+  "contracts_touched": [],
+  "tests_passed": true,
+  "test_summary": {
+    "total": 22,
+    "passed": 22,
+    "coverage": "PII 7 · calc/أمان 15"
+  },
+  "security_checks": {
+    "no_hardcoded_secrets": true,
+    "ssrf_protection_verified": false,
+    "sovereignty_policy_enforced": true,
+    "llm_calls_go_through_gateway": true,
+    "acl_filter_enforced": false,
+    "pii_redaction_verified": true
+  },
+  "known_limitations": [
+    "LangGraph لم يُستخدم: planner حتمي بقواعد (أكثر أماناً وقابلية للاختبار). التكامل لاحقاً بنفس عقد AgentPlan.",
+    "مُركّب الإجابة (composer) حتمي: يدرج ناتج الأداة والمصادر؛ لم يُوصل بعد بنص النموذج الحر (يحتاج مزوّداً حقيقياً).",
+    "HITL: الجدول والواجهة البرمجية محدّدة في العقد، والتنفيذ الكامل مؤجَّل مع أول أداة خارجية.",
+    "SQL read-only tool لم تُنفّذ بعد (لا قاعدة عميل في البيئة)."
+  ],
+  "ready_for_review": true
+}

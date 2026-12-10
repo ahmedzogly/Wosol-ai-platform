@@ -1,0 +1,36 @@
+{
+  "agent_id": "Agent-03-ArabicRAG",
+  "phase": "P2",
+  "branch": "feat/rag-v1",
+  "deliverables": [
+    "backend/rag/arabic_normalize.py",
+    "backend/rag/acl.py",
+    "backend/rag/chunker.py",
+    "backend/rag/parsers.py",
+    "backend/rag/ports.py",
+    "backend/rag/pipeline.py",
+    "backend/tests/rag/test_rag_security.py"
+  ],
+  "contracts_touched": [],
+  "tests_passed": true,
+  "test_summary": {
+    "total": 25,
+    "passed": 25,
+    "coverage": "تطبيع 14 · تجزئة 3 · ACL 5 · اختراق 4 · حالات حدّية 4"
+  },
+  "security_checks": {
+    "no_hardcoded_secrets": true,
+    "ssrf_protection_verified": false,
+    "sovereignty_policy_enforced": false,
+    "llm_calls_go_through_gateway": true,
+    "acl_filter_enforced": true,
+    "pii_redaction_verified": false
+  },
+  "known_limitations": [
+    "OCR الحقيقي (Paddle/Falcon) غير مثبت في البيئة: المستندات المصوّرة تُوسم quarantined لا تُخمَّن.",
+    "Embedder الافتراضي HashingEmbedder (حتمي) — يُستبدل بـ embeddinggemma-300m/BGE-M3 عبر نفس الواجهة.",
+    "Docling لم يُستخدم؛ pypdf/python-docx/openpyxl تكفي للنصوص الرقمية. الجداول المعقّدة تحتاج Docling على السيرفر.",
+    "المتجر InMemory — تنفيذ Qdrant/pgvector يتبع نفس الـ VectorStore protocol."
+  ],
+  "ready_for_review": true
+}

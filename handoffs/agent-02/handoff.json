@@ -4,21 +4,32 @@
   "branch": "feat/gateway-v1",
   "deliverables": [
     "backend/gateway/policy.py",
-    "backend/tests/gateway/test_sovereignty.py"
+    "backend/gateway/crypto.py",
+    "backend/gateway/ssrf.py",
+    "backend/gateway/engine.py",
+    "backend/tests/gateway/test_sovereignty.py",
+    "backend/tests/gateway/test_crypto_ssrf.py",
+    "backend/tests/gateway/test_engine.py"
   ],
   "contracts_touched": [],
   "tests_passed": true,
-  "test_summary": { "total": 12, "passed": 12, "coverage": "منطق السياسة بالكامل (12 اختبار وحدة)" },
+  "test_summary": {
+    "total": 37,
+    "passed": 37,
+    "coverage": "policy 12 · crypto+ssrf 13 · engine 7 · إضافية"
+  },
   "security_checks": {
     "no_hardcoded_secrets": true,
-    "ssrf_protection_verified": false,
+    "ssrf_protection_verified": true,
     "sovereignty_policy_enforced": true,
-    "llm_calls_go_through_gateway": true
+    "llm_calls_go_through_gateway": true,
+    "acl_filter_enforced": false,
+    "pii_redaction_verified": false
   },
   "known_limitations": [
-    "ssrf_protection_verified=false: وحدة onboarding/SSRF لم تُنفّذ بعد (مهمة P1 المتبقية).",
-    "crypto.py (AES-256-GCM) لم يُنفّذ بعد.",
-    "لا يوجد FastAPI router؛ المنطق مكتبة نقية قابلة للاختبار الآن."
+    "المستودع في الذاكرة (InMemory) — استبداله بـ PostgresProviderRepo عبر نفس الواجهة.",
+    "حساب التكلفة تقديري من tokens مُقدّرة (الكمال: قراءة usage من استجابة المزوّد).",
+    "لا يوجد Rate limit داخلي للمزوّد (موجود في Nginx على الحد الخارجي)."
   ],
-  "ready_for_review": false
+  "ready_for_review": true
 }

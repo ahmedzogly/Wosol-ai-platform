@@ -1,0 +1,189 @@
+# دليل التشغيل المحلي — منصة الذكاء الاصطناعي السيادية
+
+**الإصدار:** `v1.0.0-final` · **آخر تحديث:** 2026-12-10
+
+هذا الدليل يشرح تشغيل المنصة بالكامل على جهاز واحد (حاسوب محمول أو خادم صغير)
+دون أي اتصال بالإنترنت، ثم تشغيلها عبر Docker، ثم ربطها بمزوّد سيادي حقيقي.
+
+---
+
+## 0) الطريق السريع (أمر واحد)
+
+```bash
+git clone <repo> sovereign-ai-platform && cd sovereign-ai-platform
+bash scripts/local_quickstart.sh
+```
+
+السكربت يطلب منك أربعة قرارات فقط (كلمة مرور القاعدة، نموذج التضمين، وهكذا)،
+ثم:
+
+1. ينشئ `infra/.env` بصلاحيات `600` ومفاتيح مولَّدة عشوائياً (لا سرّ مكتوب في الكود).
+2. يشغّل PostgreSQL محلياً على `127.0.0.1:55432` ويطبّق المخطط والترحيلات والبذور.
+3. يرفع الواجهة البرمجية على `http://localhost:8420`.
+4. يفتح بناء الواجهة العربية على `http://localhost:4173`.
+5. يفحص `/healthz` و`/v1/admin/providers` و**CORS** من أصل الواجهة.
+6. يطبع العناوين وأمر بوابة الجودة.
+
+وضع بلا أسئلة (مناسب للسكربتات):
+
+```bash
+bash scripts/local_quickstart.sh --yes --no-frontend
+```
+
+---
+
+## 1) المتطلبات
+
+| المكوّن | الإصدار | ملاحظات |
+|---|---|---|
+| Python | 3.12+ | `fastapi`, `psycopg`, `pypdf`, `python-docx`, `openpyxl` |
+| PostgreSQL | 16 + امتداد `vector` (pgvector) | يثبّته `scripts/pg_dev.sh` محلياً |
+| Node.js | 20+ | لبناء الواجهة فقط (ليست لازمة للتشغيل) |
+| Docker + Compose | اختياري | لمسارات الحاويات الثلاثة |
+
+> **لا حاجة إلى GPU** لكل ما عدا نموذج vLLM المحلي. الباقي يعمل على CPU.
+
+---
+
+## 2) التشغيل بلا Docker (موصى به للتطوير والعرض)
+
+### 2.1 البيئة
+
+```bash
+python3 -m pip install -r backend/requirements.txt
+```
+
+### 2.2 قاعدة البيانات
+
+```bash
+bash scripts/pg_dev.sh                 # ينشئ عنقوداً على 127.0.0.1:55432 + البذور
+psql postgresql://postgres@127.0.0.1:55432/sovereign -c "select count(*) from documents;"
+```
+
+### 2.3 الواجهة البرمجية
+
+```bash
+cd backend
+set -a; . ../infra/.env; set +a        # يحمّل CORS_ORIGINS والمفاتيح
+python3 -m uvicorn app:app --host 0.0.0.0 --port 8420
+```
+
+فحص سريع:
+
+```bash
+curl -s http://localhost:8420/healthz
+# {"status":"ok","version":"1.0.0","egress_mode":"air_gapped"}
+```
+
+### 2.4 الواجهة العربية
+
+```bash
+cd frontend
+npm ci
+npm run build                          # tsc --noEmit + vite build
+API_INTERNAL_URL=http://127.0.0.1:8420 npx vite preview --host 0.0.0.0 --port 4173
+```
+
+افتح `http://localhost:4173`. تبديل الهوية من الشريط العلوي
+(موارد بشرية / مالية / قانوني / مدير النظام) — هذا **وضع تطوير فقط**
+يعتمد ترويسة `X-Demo-User`، ويُرفض كلياً حين `APP_ENV=production`.
+
+### 2.5 الاختبارات وبوابات الجودة
+
+```bash
+# الاختبارات (لاحظ قاعدة _test — إلزامية للحماية من مسح بيانات العرض)
+cd backend
+DATABASE_DSN=postgresql://postgres@127.0.0.1:55432/sovereign_test python3 -m pytest
+
+# بوابة الدخان — بلا إنترنت
+DATABASE_DSN=postgresql://postgres@127.0.0.1:55432/sovereign_test \
+  python3 golden_set/runner_rc2a.py --gate smoke-offline
+
+# بوابة golden-live — تحتاج مفتاح SovereignEG من البيئة
+SOVEREIGNEG_API_KEY=... DATABASE_DSN=postgresql://postgres@127.0.0.1:55432/sovereign \
+  python3 golden_set/runner_rc2a.py --gate golden-live
+```
+
+---
+
+## 3) التشغيل بـ Docker (ثلاثة أوضاع)
+
+```bash
+cp infra/.env.example infra/.env     # املأ POSTGRES_PASSWORD و PROVIDER_KEY_ENC_KEY
+python3 scripts/validate_compose.py  # تدقيق بنية الملف قبل التشغيل
+```
+
+| الوضع | الخدمات | الاستخدام | الموارد |
+|---|---|---|---|
+| `sovereign-lite` | postgres · redis · api · frontend | مكتب صغير، عرض محلي، CI | CPU فقط |
+| `enterprise-full` | + keycloak · langfuse | مؤسسة بهوية OIDC وتتبّع | CPU فقط |
+| `air-gapped-gpu` | + vllm (GPU) | نموذج محلي معزول شبكياً | GPU 24GB+ |
+
+```bash
+docker compose --profile sovereign-lite  up -d --build
+docker compose --profile enterprise-full up -d --build
+docker compose --profile air-gapped-gpu  up -d --build
+```
+
+العناوين: الواجهة `http://localhost:8080` · الـ API `http://localhost:8420`
+(قابلة للتغيير عبر `PUBLIC_PORT` و`API_HOST_PORT`).
+
+**قاعدة الشبكة:** كل الخدمات على شبكة `internal` الموسومة `internal: true`
+(zero-egress). خدمة `vllm` لا تنشر أي منفذ على المضيف، وتعمل بـ
+`HF_HUB_OFFLINE=1` — لا تنزيل أوزان وقت التشغيل؛ الأوزان تُوضع مسبقاً في `models/`.
+
+**RTL والتصدير:** صورة الـ API تحتوي حزم Pango/Cairo وخطوط DejaVu اللازمة
+لـ WeasyPrint، لذا يعمل تصدير PDF العربي داخل الحاوية كما يعمل محلياً.
+
+---
+
+## 4) متغيرات البيئة المهمة
+
+| المتغير | الافتراضي | الأثر |
+|---|---|---|
+| `APP_ENV` | `development` | `production` يعطّل `X-Demo-User` ويطلب OIDC، ويمنع `DEMO_AUTH_ENABLED=true` |
+| `DEMO_AUTH_ENABLED` | `true` | تطوير فقط — يفشل الإقلاع في الإنتاج |
+| `CORS_ORIGINS` | localhost فقط | **لا `*`**؛ أضف أصل الواجهة الحقيقي |
+| `EGRESS_MODE` | `air_gapped` | يظهر في `/healthz` ويمنع أي نداء خارجي |
+| `EMBEDDING_MODEL` / `EMBEDDING_DIM` | `embeddinggemma-300m` / `768` | `BGE-M3` = 1024. خلط الفهرسين يُرفض بـ `EMBEDDING_MODEL_MISMATCH` |
+| `PROVIDER_KEY_ENC_KEY` | — | 32 بايت base64 لتشفير مفاتيح المزوّدين (AES-256-GCM) |
+| `OIDC_ISSUER` / `OIDC_JWKS_URL` | فارغ | فارغ = تعطيل OIDC بسلام |
+| `LANGFUSE_PUBLIC_KEY` / `.._SECRET_KEY` | فارغ | الاثنان معاً = تفعيل التتبّع؛ غير ذلك معطّل |
+
+---
+
+## 5) استكشاف الأخطاء
+
+| العرض | السبب المرجّح | الحل |
+|---|---|---|
+| `CORS preflight أعاد 400` | أصل الواجهة غير مسجّل | أضفه إلى `CORS_ORIGINS` في `infra/.env` ثم أعد تشغيل الـ API |
+| الواجهة تعرض «تعذّر الاتصال بالخادم» | `vite preview` بلا وكيل | شغّله عبر `npm run build` + `vite preview` (يحمل `API_INTERNAL_URL`) |
+| `/v1/admin/providers` يعيد 403 | الهوية الحالية ليست مديراً | اختر «مدير النظام / مراجع» |
+| `400 صيغة غير مدعومة` | امتداد غير مدرج | المدعوم: `pdf` (نصي) `docx` `xlsx` `csv` `txt` |
+| مستند PDF مرفوض | مشفّر أو ممسوح ضوئياً | احفظه نصياً أو نفّذ OCR خارجياً قبل الرفع |
+| `AdminShutdown` في الاختبارات | تشغيل على قاعدة العرض | استخدم دائماً `sovereign_test` |
+| تراجع الأفعال بعد تعديل | خادم uvicorn قديم | أعد تشغيل الـ API بعد أي تعديل كود |
+
+**السجلات:** `.quickstart/api.log` و`.quickstart/frontend.log` و`.quickstart/quickstart-<ts>.log`.
+
+---
+
+## 6) بعد التشغيل: مسارات العرض
+
+1. **مساحة العمل:** اسأل «ما مدة إجازة الوضع؟» → إجابة بمقتطفات حرفية ومصادر قابلة للفتح، ثم «تنزيل Excel / PDF».
+2. **الرفع:** ارفع ملفاً بوسم `hr` وتاريخ سريان → يظهر في البحث مباشرة.
+3. **HITL:** «طلب موافقة تجريبي» ثم بدّل الهوية إلى مدير النظام ووافق — يُسجَّل في السلسلة.
+4. **اللوحة:** اختبار اتصال المزوّد، تعطيله، ثم «التحقق من سلامة السلسلة».
+
+---
+
+## 7) ما لا يعمل بلا مفاتيح
+
+| القدرة | الحالة محلياً | المطلوب |
+|---|---|---|
+| سرد عربي بنموذج حي | إجابة **استخراجية** من المصادر (مقصودة، لا أرقام مخترعة) | `SOVEREIGNEG_API_KEY` أو vLLM محلي |
+| بوابة `golden-live` | غير منفّذة | نفس المفتاح |
+| OIDC حقيقي | `X-Demo-User` للتطوير | `enterprise-full` + Keycloak أو IdP قائم |
+| vLLM | معطّل | GPU + أوزان في `models/` |
+
+هذا الفصل مقصود: كل ما سبق «يُفعَّل بوجود المفتاح» لا «يُبنى من جديد».

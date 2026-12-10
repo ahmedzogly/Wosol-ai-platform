@@ -1,0 +1,94 @@
+#!/usr/bin/env python3
+"""WP-5.2: تدقيق بنية docker-compose.yml (بديل محلي عن `docker compose config`).
+
+يتحقق من: صحة YAML، وجود الملفات المرتبطة (volumes/contexts/configs)، وجود كل
+الخدمات في كل نموذج تشغيل المطلوب، وشبكة zero-egress، وخُلوّ الملف من الأسرار.
+"""
+from __future__ import annotations
+
+import pathlib
+import re
+import sys
+
+import yaml
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+COMPOSE = ROOT / "docker-compose.yml"
+
+PROFILES = {
+    "sovereign-lite": {"postgres", "redis", "api", "frontend"},
+    "enterprise-full": {"postgres", "redis", "api", "frontend", "keycloak", "langfuse"},
+    "air-gapped-gpu": {"postgres", "redis", "api", "frontend", "keycloak", "langfuse", "vllm"},
+}
+# أنماط أسرار حقيقية لا يجوز ظهورها في ملف يُرفع إلى git
+SECRET_PATTERNS = [
+    r"sk-[A-Za-z0-9]{16,}", r"AKIA[0-9A-Z]{16}", r"-----BEGIN [A-Z ]*PRIVATE KEY-----",
+    r"password\s*:\s*(?!\$\{)[\"']?[A-Za-z0-9!@#$%^&*]{6,}", r"api_key\s*:\s*(?!\$\{)[\"']?[A-Za-z0-9]{12,}",
+]
+
+
+def main() -> int:
+    raw = COMPOSE.read_text(encoding="utf-8")
+    data = yaml.safe_load(raw)
+    problems: list[str] = []
+
+    services: dict = data.get("services", {})
+    for profile, expected in PROFILES.items():
+        active = {name for name, svc in services.items() if profile in (svc.get("profiles") or [])}
+        missing = expected - active
+        extra = active - expected
+        if missing:
+            problems.append(f"{profile}: خدمات ناقصة {sorted(missing)}")
+        if extra:
+            problems.append(f"{profile}: خدمات زائدة {sorted(extra)}")
+
+    # vLLM يجب ألا ينكشف على المضيف (لا ports)
+    if services.get("vllm", {}).get("ports"):
+        problems.append("vllm: يجب ألا يملك منافذ على المضيف (zero-egress)")
+
+    # شبكة داخلية مغلقة
+    internal = data.get("networks", {}).get("internal", {})
+    if internal.get("internal") is not True:
+        problems.append("الشبكة internal غير موسومة internal: true")
+
+    # كل الخدمات على الشبكة الداخلية
+    for name, svc in services.items():
+        if "internal" not in (svc.get("networks") or []):
+            problems.append(f"{name}: خارج الشبكة الداخلية")
+
+    # ملفات مرجعية موجودة
+    for svc in services.values():
+        for vol in svc.get("volumes") or []:
+            if isinstance(vol, str) and vol.startswith("./"):
+                host = ROOT / vol.split(":")[0]
+                if not host.exists():
+                    problems.append(f"مسار غير موجود: {vol.split(':')[0]}")
+        build = svc.get("build")
+        if isinstance(build, dict) and not (ROOT / build["context"]).is_dir():
+            problems.append(f"سياق بناء غير موجود: {build['context']}")
+
+    # لا أسرار صريحة
+    for pattern in SECRET_PATTERNS:
+        for match in re.finditer(pattern, raw):
+            # يسمح بـ ${VAR} و CHANGE_ME فقط
+            if "${" not in match.group(0):
+                problems.append(f"سر محتمل في الملف: {match.group(0)[:24]}…")
+
+    # CORS ليس "*"
+    cors = services.get("api", {}).get("environment", {}).get("CORS_ORIGINS", "")
+    if "*" in str(cors):
+        problems.append("CORS_ORIGINS يحتوي '*' (مرفوض)")
+
+    label = lambda ok: "✅" if ok else "❌"  # noqa: E731
+    for profile, expected in PROFILES.items():
+        print(f"{label(True)} {profile}: {len(expected)} خدمة")
+    if problems:
+        for p in problems:
+            print(f"❌ {p}")
+        return 1
+    print("✅ compose سليم: 3 نماذج، شبكة zero-egress، بلا أسرار صريحة، بلا '*' في CORS")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

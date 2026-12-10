@@ -1,11 +1,11 @@
 {
   "gate": "gate-smoke-offline",
-  "generated_at": "2026-12-10T16:20:15Z",
+  "generated_at": "2026-12-10T18:08:11Z",
   "questions": 50,
   "retrieval_hit_rate": 100.0,
   "numeric_grounding_rate": 100.0,
   "acl_leakage_cases": 0,
-  "duration_s": 0.058,
+  "duration_s": 0.256,
   "within_10s": true,
   "network_used": false,
   "failures": [],

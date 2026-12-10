@@ -31,6 +31,7 @@ from gateway.policy import PolicyViolation, Tier
 from gateway.ssrf import SSRFError
 from rag.acl import ACLPolicy, AclContext
 from rag.pipeline import ArabicRagPipeline
+from auth.oidc import AuthError, OidcValidator, demo_auth_enabled
 from pg_state import boot_pg
 from rag.ports import HashingEmbedder
 
@@ -110,6 +111,7 @@ class AppState:
                       dept_id="dept-legal"),
             ACLPolicy(resource_tag="public"),
         ]
+        self.oidc = OidcValidator.from_env()      # None ⇒ وضع تطوير (محظور في الإنتاج)
         self._bootstrap_demo()
 
     @staticmethod
@@ -190,13 +192,37 @@ class CurrentUser(BaseModel):
 
 
 def current_user(request: Request) -> CurrentUser:
-    """في التطوير: X-Demo-User: hr-admin | legal-user | auditor"""
+    """المصادقة: OIDC/JWT إن كان مُهيّأً، وإلا الهوية التجريبية (تطوير فقط).
+
+    في الإنتاج: `X-Demo-User` مرفوض دائماً، وغياب OIDC يعني 401 — لا هوية افتراضية.
+    """
+    oidc: OidcValidator | None = getattr(STATE, "oidc", None)
+    authorization = request.headers.get("authorization", "")
+
+    if oidc is not None:
+        if not authorization.lower().startswith("bearer "):
+            raise HTTPException(status_code=401, detail="bearer token required",
+                                headers={"WWW-Authenticate": "Bearer"})
+        try:
+            ident = oidc.validate(authorization.split(" ", 1)[1].strip())
+        except AuthError:
+            # لا تفاصيل: سبب الفشل لا يُكشف للمُهاجم
+            raise HTTPException(status_code=401, detail="invalid token",
+                                headers={"WWW-Authenticate": "Bearer"}) from None
+        return CurrentUser(tenant_id=ident.tenant_id, dept_id=ident.dept_id,
+                           roles=ident.roles, user_id=ident.user_id)
+
+    if not demo_auth_enabled():
+        raise HTTPException(status_code=401, detail="authentication is not configured")
+
     who = request.headers.get("x-demo-user", "hr-admin")
     table = {
         "hr-admin": CurrentUser(tenant_id=DEMO_TENANT, dept_id="dept-hr",
                                 roles=("employee", "dept_admin"), user_id="u-hr"),
         "legal-user": CurrentUser(tenant_id=DEMO_TENANT, dept_id="dept-legal",
                                   roles=("employee",), user_id="u-legal"),
+        "fin-user": CurrentUser(tenant_id=DEMO_TENANT, dept_id="dept-finance",
+                                roles=("employee",), user_id="u-fin"),
         "auditor": CurrentUser(tenant_id=DEMO_TENANT, dept_id=None,
                                roles=("tenant_admin", "auditor"), user_id="u-auditor"),
     }

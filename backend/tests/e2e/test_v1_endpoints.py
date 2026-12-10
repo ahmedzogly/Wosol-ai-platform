@@ -128,3 +128,119 @@ def test_export_creates_audit_entry(client):
     after = client.get("/v1/audit/entries?limit=1", headers=ADMIN).json()[0]
     assert after["seq"] > before
     assert after["action"].startswith("export.")
+
+
+# ---------------------- رفع المستندات وحوكمتها (WP-7) ----------------------
+ARABIC_DOC = ("المادة 5: لكل موظف 21 يوم إجازة سنوية مدفوعة.\n"
+              "المادة 6: تُمنح إجازة وضع 90 يوماً وفقاً لقانون العمل المصري.\n").encode("utf-8")
+HR = {"x-demo-user": "hr-admin"}
+
+
+def _upload(client, filename="لائحة_جديدة.txt", data=None, tags="hr",
+            effective="2026-01-01", status="active", headers=None):
+    return client.post("/v1/documents", headers=headers or HR,
+                       files={"file": (filename, io.BytesIO(data or ARABIC_DOC), "text/plain")},
+                       data={"acl_tags": tags, "effective_date": effective, "status": status})
+
+
+def test_upload_txt_indexes_with_governance(client):
+    r = _upload(client)
+    assert r.status_code == 201
+    body = r.json()
+    assert body["status"] == "indexed" and body["chunks"] >= 1
+    assert body["effective_date"] == "2026-01-01" and body["lifecycle"] == "active"
+
+
+def test_upload_rejects_unsupported_format(client):
+    r = _upload(client, filename="صورة.png", data=b"\x89PNG" * 40)
+    assert r.status_code == 400
+    assert "صيغة غير مدعومة" in r.json()["detail"]["message"]
+
+
+def test_upload_requires_acl_tags(client):
+    r = _upload(client, tags="")
+    assert r.status_code == 400 and r.json()["detail"]["code"] == "ACL_REQUIRED"
+
+
+def test_upload_blocks_acl_escalation(client):
+    r = _upload(client, tags="hr", headers={"x-demo-user": "legal-user"})
+    assert r.status_code == 403 and r.json()["detail"]["code"] == "ACL_ESCALATION"
+
+
+def test_upload_rejects_bad_date(client):
+    r = _upload(client, effective="2026-13-45")
+    assert r.status_code == 400 and r.json()["detail"]["code"] == "BAD_DATE"
+
+
+def test_supersede_removes_document_from_default_search(client):
+    created = _upload(client).json()
+    hits_before = client.post("/v1/search", json={"query": "إجازة سنوية", "top_k": 20},
+                              headers=HR).json()
+    assert any(h["document_id"] == created["document_id"] for h in hits_before)
+    r = client.post(f"/v1/documents/{created['document_id']}/supersede", headers=ADMIN)
+    assert r.status_code == 200 and r.json()["lifecycle"] == "superseded"
+    hits_after = client.post("/v1/search", json={"query": "إجازة سنوية", "top_k": 20},
+                             headers=HR).json()
+    assert all(h["document_id"] != created["document_id"] for h in hits_after)
+
+
+def test_supersede_requires_admin(client):
+    created = _upload(client).json()
+    r = client.post(f"/v1/documents/{created['document_id']}/supersede", headers=USER)
+    assert r.status_code == 403
+
+
+def test_cors_headers_allow_configured_origin(client):
+    r = client.options("/healthz", headers={
+        "Origin": "http://localhost:8420",
+        "Access-Control-Request-Method": "GET"})
+    assert r.status_code in (200, 204)
+    assert r.headers.get("access-control-allow-origin") in ("http://localhost:8420", "*")
+
+
+# ---------------------- لوحة الإدارة والتتبّع (WP-4/WP-5) -------------------
+NEW_PROVIDER = {"slug": "eg-cloud-x", "display_name": "SovereignEG",
+                "base_url": "https://backend.sovereigneg.com/v1",
+                "api_key": "sk-test-aaaaaaaaaaaa", "sovereignty_tier": "egypt_sovereign"}
+
+
+def test_admin_can_create_update_disable_provider(client):
+    created = client.post("/v1/admin/providers", headers=ADMIN, json=NEW_PROVIDER)
+    assert created.status_code == 201
+    pid = created.json()["id"]
+    assert "sk-test" not in str(created.json())          # لا مفتاح في الاستجابة
+
+    patched = client.patch(f"/v1/admin/providers/{pid}", headers=ADMIN,
+                           json={"status": "active",
+                                 "extra_body_defaults": {"reasoning_effort": {"default": "low"}}})
+    assert patched.status_code == 200 and patched.json()["status"] == "active"
+
+    tested = client.post(f"/v1/admin/providers/{pid}/test", headers=ADMIN)
+    assert tested.status_code == 200 and "models" in tested.json()
+
+    disabled = client.delete(f"/v1/admin/providers/{pid}", headers=ADMIN)
+    assert disabled.status_code == 200 and disabled.json()["status"] == "disabled"
+
+
+def test_provider_update_blocks_ssrf_target(client):
+    created = client.post("/v1/admin/providers", headers=ADMIN, json=NEW_PROVIDER).json()
+    r = client.patch(f"/v1/admin/providers/{created['id']}", headers=ADMIN,
+                     json={"base_url": "http://169.254.169.254/v1"})
+    assert r.status_code == 422 and r.json()["detail"]["code"] == "SSRF_BLOCKED"
+
+
+def test_provider_admin_requires_role(client):
+    assert client.get("/v1/admin/providers", headers=USER).status_code == 403
+    assert client.post("/v1/admin/providers", headers=USER, json=NEW_PROVIDER).status_code == 403
+
+
+def test_tracing_disabled_by_default_and_records_events(client):
+    from app import STATE
+    assert STATE.tracer.enabled is False          # بلا مفاتيح Langfuse
+    before = len(STATE.tracer.buffer)
+    pid = client.post("/v1/admin/providers", headers=ADMIN,
+                      json={**NEW_PROVIDER, "slug": "trace-probe"}).json()["id"]
+    client.delete(f"/v1/admin/providers/{pid}", headers=ADMIN)   # يولّد provider.disabled
+    # Span قد لا يُسجَّل، لكن حدث التتبّع يُسجَّل دائماً في المخزن المحلي
+    assert len(STATE.tracer.buffer) > before
+    assert any(e.name.startswith("provider.") for e in STATE.tracer.buffer)

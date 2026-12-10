@@ -189,9 +189,16 @@ class DocumentRepo:
                 INSERT INTO documents (id, tenant_id, collection_id, filename, mime_type, sha256,
                                        pages, status, pii_redacted)
                 VALUES (%s,%s,%s,%s,%s,%s,%s,'processing',%s)
-                ON CONFLICT (tenant_id, sha256) DO UPDATE SET status='processing'
+                ON CONFLICT (tenant_id, sha256) DO UPDATE SET
+                    status = 'processing',
+                    filename = EXCLUDED.filename,
+                    collection_id = EXCLUDED.collection_id,
+                    pages = EXCLUDED.pages
                 RETURNING id""",
                 (doc_id, tenant_id, collection_id, filename, mime_type, sha256, pages, pii_redacted))
+            # 🔴 مهم: عند تكرار نفس المحتوى (sha256) يُعاد استخدام الصف القائم،
+            # فالمعرّف الفعلي هو ما تعيده القاعدة لا ما طلبناه — وإلا كُتبت المقاطع
+            # تحت معرّف غير موجود (ForeignKeyViolation).
             return cur.fetchone()["id"]
 
     def set_document_status(self, doc_id: str, status: str, error: str | None = None) -> None:

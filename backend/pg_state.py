@@ -102,12 +102,13 @@ class PgRag:
         # العقد: documents.id UUID — المعرّفات الرمزية تُحوّل عبر تعيين ثابت
         doc_id = _as_uuid(document_id) or str(uuid.uuid4())   # UUID داخلي للعقد
         self._bind_alias(document_id, doc_id)
+        if document_id:
+            self._delete_document(doc_id)   # استبدال صريح: لا تصادم على المفتاح
         mime = detect_mime(filename, mime_type)
         sha = hashlib.sha256(data).hexdigest()
         spec = self._spec(tags[0], filename)
-        parser = pick_parser(filename, mime)
         try:
-            parsed = parser.parse(data, filename, mime)
+            parsed = _parse_any(data, filename, mime)
         except Exception as exc:  # noqa: BLE001
             return DocumentRecord(id=doc_id, filename=filename, mime_type=mime, sha256=sha,
                                   status="failed", error=str(exc))
@@ -123,11 +124,12 @@ class PgRag:
             return DocumentRecord(id=doc_id, filename=filename, mime_type=mime, sha256=sha,
                                   status="quarantined", error="chunking produced no chunks")
 
-        self._delete_document(doc_id)              # idempotent re-index
-        self.docs.create_document(doc_id=doc_id, tenant_id=self.tenant_id,
-                                  collection_id=spec.collection_id, filename=filename,
-                                  mime_type=mime, sha256=sha, pages=len(parsed.pages),
-                                  pii_redacted=True)
+        doc_id = self.docs.create_document(
+            doc_id=doc_id, tenant_id=self.tenant_id,
+            collection_id=spec.collection_id, filename=filename,
+            mime_type=mime, sha256=sha, pages=len(parsed.pages),
+            pii_redacted=True)     # المعرّف الفعلي (قد يكون صفاً قائماً بنفس البصمة)
+        self._bind_alias(document_id, doc_id)
         vectors = self.embedder.embed_documents([index_text(c.content) for c in chunks])
         rows = [Chunk(ordinal=c.ordinal, content=c.content, page=c.page,
                       section_path=c.section_path, acl_tags=tuple(tags),
@@ -244,6 +246,32 @@ def _as_uuid(value: Any) -> str | None:
         return str(uuid.UUID(str(value)))
     except (ValueError, AttributeError, TypeError):
         return str(uuid.uuid5(uuid.NAMESPACE_URL, f"sovereign:{value}"))
+
+
+def _parse_any(data: bytes, filename: str, mime: str):
+    """يستخدم معالج CPU الموحّد (WP-7) للصيغ المكتبية، ويعود للمحلل القديم للنص.
+
+    لماذا؟ `pick_parser` القديم يتعامل مع PDF/صور فقط؛ فتح DOCX/XLSX/CSV كان
+    يُنتج مستنداً فارغاً. المعالج الجديد يغلّف كل الصيغ ويرفض المشفّر بوضوح.
+    """
+    from rag.ports import ParsedDocument, ParsedPage
+
+    ext = filename.rsplit(".", 1)[-1].lower() if "." in filename else ""
+    if ext in {"txt", "md"}:
+        from rag.parsers import pick_parser
+        return pick_parser(filename, mime).parse(data, filename, mime)
+    from rag.ingest_api import IngestRejected, extract
+
+    try:
+        out = extract(data, filename, mime_type=mime)
+    except IngestRejected:
+        raise
+    pages = max(out.pages or 1, 1)
+    per = max(len(out.text) // pages, 1)
+    page_objs = [ParsedPage(page=i + 1, text=out.text[i * per:(i + 1) * per])
+                 for i in range(pages)]
+    return ParsedDocument(pages=page_objs, mime_type=mime or "application/octet-stream",
+                          ocr_used=False, warnings=list(out.warnings))
 
 
 def _tier_value(tier: Any) -> str | None:

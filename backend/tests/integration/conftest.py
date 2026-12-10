@@ -59,6 +59,14 @@ def fresh_database(dsn):
     import psycopg
     from psycopg.rows import dict_row
 
+    # حماية: لا نُفرّغ قاعدة تشغيل حقيقية بالخطأ (كان يمسح بيانات عرض `sovereign`)
+    dbname = dsn.rsplit("/", 1)[1].split("?")[0]
+    if not dbname.endswith("_test") and os.getenv("ALLOW_TRUNCATE_NON_TEST") != "1":
+        raise RuntimeError(
+            f"DATABASE_DSN points to {dbname!r}, not a *_test database. "
+            "Tests truncate tables — set DATABASE_DSN=.../*_test or "
+            "ALLOW_TRUNCATE_NON_TEST=1 explicitly.")
+
     bin_ = _psql_bin()
     with psycopg.connect(dsn, row_factory=dict_row, autocommit=True) as conn, conn.cursor() as cur:
         cur.execute("SELECT 1 FROM pg_type WHERE typname = 'sovereignty_tier'")

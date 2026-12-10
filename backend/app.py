@@ -16,7 +16,8 @@ import os
 import socket
 from typing import Any, Iterator
 
-from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi import (Depends, FastAPI, File, Form, HTTPException, Request,
+                     Response, UploadFile)
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
@@ -74,6 +75,7 @@ class AppState:
         except CryptoConfigError:
             # بيئة تطوير فقط: مفتاح عشوائي في الذاكرة (لا يُحفظ)
             kek = base64.b64decode(generate_kek())
+        self.kek = kek
         self.ledger = HashChainedLedger()
         # وضع العرض: نطاقات وهمية تُحل إلى عنوان عام ثابت (بلا شبكة ولا DNS)
         demo_resolver = lambda host, *_a, **_k: [
@@ -100,18 +102,18 @@ class AppState:
             self.ledger = boot.ledger
             self.rag = boot.rag          # استرجاع حقيقي على pgvector (1024 بعداً)
             self.storage_backend = "postgres"
-        from agents.narrator import GatewayNarrator
-        from audit.hash_chain import HashChainedLedger as _L
-        self.agent = SovereignAgent(
-            gateway=self.gateway, retriever=self.rag, audit=self.ledger,
-            narrator=GatewayNarrator(gateway=self.gateway),
-        )
         self.policies = [
             ACLPolicy(resource_tag="hr", allow_roles=("dept_admin", "tenant_admin"), dept_id="dept-hr"),
             ACLPolicy(resource_tag="legal:contracts", allow_roles=("employee", "dept_admin"),
                       dept_id="dept-legal"),
             ACLPolicy(resource_tag="public"),
         ]
+        from agents.narrator import GatewayNarrator
+        from audit.hash_chain import HashChainedLedger as _L
+        self.agent = SovereignAgent(
+            gateway=self.gateway, retriever=self.rag, audit=self.ledger,
+            narrator=GatewayNarrator(gateway=self.gateway),
+        )
         self.hitl = HitlQueue(audit=self.ledger,
                               allow_self_approval=(os.getenv("APP_ENV", "development") != "production"))
         self.sql_ro = None
@@ -125,6 +127,8 @@ class AppState:
                     timeout_ms=int(os.getenv("SQL_RO_TIMEOUT_MS", "3000")))
             except Exception:  # noqa: BLE001 - التدهور الرشيق
                 self.sql_ro = None
+        from observability.tracing import Tracer
+        self.tracer = Tracer.from_env()
         self.oidc = OidcValidator.from_env()      # None ⇒ وضع تطوير (محظور في الإنتاج)
         self._bootstrap_demo()
 
@@ -251,8 +255,26 @@ app = FastAPI(
     version="1.0.0",
     description="عقود: contracts/openapi.yaml · الضوابط: security/GUARDRAILS.md",
 )
+def _demo_resolver():
+    """محلّل نطاقات وهمي للتطوير: يمنع DNS حقيقي في وضع العرض."""
+    return lambda host, *_a, **_k: [
+        (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 443))]
+
+
+def _cors_origins() -> list[str]:
+    """WP-7.3: الأصل المسموح من البيئة؛ التطوير يسمح بـ localhost فقط (لا "*")."""
+    raw = os.getenv("CORS_ORIGINS", "")
+    if raw.strip():
+        return [o.strip() for o in raw.split(",") if o.strip()]
+    return ["http://localhost:8420", "http://127.0.0.1:8420",
+            "http://localhost:3000", "http://127.0.0.1:3000"]
+
+
 app.add_middleware(
-    CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"],
+    CORSMiddleware, allow_origins=_cors_origins(), allow_credentials=True,
+    allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type", "X-Demo-User"],
+    expose_headers=["X-Audit-Seq", "X-Audit-Hash", "Content-Disposition"],
 )
 
 
@@ -274,6 +296,8 @@ def healthz() -> dict[str, Any]:
 
 @app.get("/v1/admin/providers", tags=["gateway-admin"])
 def list_providers(user: CurrentUser = Depends(current_user)) -> list[dict[str, Any]]:
+    if not {"tenant_admin", "admin", "auditor"} & set(user.roles):
+        raise HTTPException(status_code=403, detail="admin or auditor role required")
     return [p.public() for p in STATE.gateway.providers.values() if p.tenant_id in (None, user.tenant_id)]
 
 
@@ -306,15 +330,81 @@ def create_provider(body: ProviderCreate, user: CurrentUser = Depends(current_us
     return p.public()
 
 
+class ProviderPatch(BaseModel):
+    display_name: str | None = None
+    base_url: str | None = None
+    api_key: str | None = Field(default=None, min_length=8)
+    sovereignty_tier: str | None = None
+    status: str | None = Field(default=None, pattern="^(active|disabled|draft)$")
+    extra_body_defaults: dict[str, Any] | None = None
+
+
+@app.patch("/v1/admin/providers/{provider_id}", tags=["gateway-admin"])
+def update_provider(provider_id: str, body: ProviderPatch,
+                    user: CurrentUser = Depends(current_user)) -> dict[str, Any]:
+    """تعديل مزوّد قائم (اسم/رابط/مفتاح/مستوى سيادة/حالة/extra_body) — المفتاح يُعاد ختمه."""
+    if "tenant_admin" not in user.roles:
+        raise HTTPException(status_code=403, detail="tenant_admin role required")
+    provider = STATE.gateway.providers.get(provider_id)
+    if provider is None or provider.tenant_id not in (None, user.tenant_id):
+        raise HTTPException(status_code=404, detail="provider not found")
+    from gateway.crypto import seal
+    from gateway.ssrf import validate_base_url
+
+    if body.base_url:
+        try:
+            validate_base_url(body.base_url, allow_private=False, resolver=_demo_resolver())
+        except (SSRFError, ValueError) as exc:
+            raise HTTPException(status_code=422, detail={"code": "SSRF_BLOCKED",
+                                                        "message": str(exc)}) from exc
+        provider.base_url = body.base_url
+    if body.api_key:
+        provider.sealed = seal(body.api_key, STATE.kek, provider_slug=provider.slug,
+                               tenant_id=provider.tenant_id)
+    if body.display_name:
+        provider.display_name = body.display_name
+    if body.sovereignty_tier:
+        provider.tier = Tier.parse(body.sovereignty_tier)
+    if body.status:
+        provider.status = body.status
+    if body.extra_body_defaults is not None:
+        provider.extra_body = body.extra_body_defaults
+    STATE.tracer.event("provider.updated", provider_id=provider.id, slug=provider.slug,
+                       tier=provider.tier.label, status=provider.status)
+    return provider.public()
+
+
+@app.delete("/v1/admin/providers/{provider_id}", tags=["gateway-admin"])
+def disable_provider(provider_id: str, user: CurrentUser = Depends(current_user)) -> dict[str, Any]:
+    """تعطيل (لا حذف فيزيائي: يُحفظ أثر التدقيق) — يخرج فوراً من الترشيح."""
+    if "tenant_admin" not in user.roles:
+        raise HTTPException(status_code=403, detail="tenant_admin role required")
+    provider = STATE.gateway.providers.get(provider_id)
+    if provider is None or provider.tenant_id not in (None, user.tenant_id):
+        raise HTTPException(status_code=404, detail="provider not found")
+    provider.status = "disabled"
+    STATE.tracer.event("provider.disabled", provider_id=provider.id)
+    return {"id": provider.id, "status": provider.status}
+
+
 @app.post("/v1/admin/providers/{provider_id}/test", tags=["gateway-admin"])
 def test_provider(provider_id: str, user: CurrentUser = Depends(current_user)) -> dict[str, Any]:
+    if not {"tenant_admin", "admin", "auditor"} & set(user.roles):
+        raise HTTPException(status_code=403, detail="admin or auditor role required")
     if provider_id not in STATE.gateway.providers:
         raise HTTPException(status_code=404, detail="provider not found")
-    return STATE.gateway.test_provider(provider_id)
+    with STATE.tracer.span("provider.test", provider_id=provider_id):
+        result = STATE.gateway.test_provider(provider_id)
+    STATE.tracer.event("provider.test.done", provider_id=provider_id,
+                       ok=bool(result.get("ok", True)),
+                       models=len(result.get("models") or []))
+    return result
 
 
 @app.get("/v1/admin/budget", tags=["gateway-admin"])
 def budget(user: CurrentUser = Depends(current_user)) -> dict[str, Any]:
+    if not {"tenant_admin", "admin", "auditor"} & set(user.roles):
+        raise HTTPException(status_code=403, detail="admin or auditor role required")
     return {"month": "2026-12", **STATE.gateway.budget_status(user.tenant_id)}
 
 
@@ -343,10 +433,13 @@ def chat_stream(body: dict[str, Any], user: CurrentUser = Depends(current_user))
 
     def gen() -> Iterator[str]:
         try:
-            for ev in STATE.agent.run(
-                message=message, ctx=user.acl_ctx, policies=STATE.policies,
-                tenant_id=user.tenant_id, requested_tier=tier,
-            ):
+            with STATE.tracer.span("chat.request", tenant_id=user.tenant_id,
+                                   requested_tier=tier):
+                events = list(STATE.agent.run(
+                    message=message, ctx=user.acl_ctx, policies=STATE.policies,
+                    tenant_id=user.tenant_id, requested_tier=tier,
+                ))
+            for ev in events:
                 yield f"event: {ev.type}\ndata: {json.dumps(ev.data, ensure_ascii=False)}\n\n"
         except PolicyViolation as exc:
             payload = {"code": exc.code, "message": str(exc)}
@@ -367,6 +460,88 @@ def calc(body: CalcBody, user: CurrentUser = Depends(current_user)) -> dict[str,
         return calculate(body.expression, body.precision).as_dict()
     except CalcError as exc:
         raise HTTPException(status_code=400, detail={"code": "CALC_REJECTED", "message": str(exc)}) from exc
+
+
+# ---------------------- رفع المستندات (WP-7) -----------------------------
+@app.post("/v1/documents", tags=["documents"], status_code=201)
+async def upload_document(
+    file: UploadFile = File(...),
+    acl_tags: str = Form(""),
+    effective_date: str = Form(""),
+    status_: str = Form("active", alias="status"),
+    user: CurrentUser = Depends(current_user),
+) -> dict[str, Any]:
+    """رفع وفهرسة على CPU: PDF نصي / DOCX / XLSX / CSV / TXT — مع وسوم ACL وحوكمة إصدار."""
+    from datetime import date as _date
+
+    from rag.ingest_api import IngestRejected, extract
+
+    if status_ not in ("active", "superseded"):
+        raise HTTPException(status_code=400, detail={"code": "BAD_STATUS",
+                                                    "message": "status must be active|superseded"})
+    tags = [t.strip() for t in acl_tags.split(",") if t.strip()]
+    if not tags:
+        # fail-closed: مستند بلا وسم لا يكون قابلاً للقراءة أصلاً
+        raise HTTPException(status_code=400, detail={
+            "code": "ACL_REQUIRED", "message": "acl_tags مطلوبة (fail-closed)"})
+    # إدارات المستخدم: من الأدوار dept:* ومن dept_id (dept-hr → hr)
+    depts = {r[5:] for r in user.roles if r.startswith("dept:")}
+    if (user.dept_id or "").startswith("dept-"):
+        depts.add(user.dept_id[5:])
+
+    def _tag_allowed(tag: str) -> bool:
+        return any(tag == d or tag.startswith(f"{d}:") for d in depts)
+
+    if not ({"tenant_admin", "admin"} & set(user.roles)) and not all(_tag_allowed(t) for t in tags):
+        raise HTTPException(status_code=403, detail={
+            "code": "ACL_ESCALATION", "message": "لا تملك صلاحية وسم المستند بهذه الوسوم"})
+
+    payload = await file.read()
+    try:
+        extracted = extract(payload, file.filename or "ملف", mime_type=file.content_type or "")
+    except IngestRejected as exc:
+        raise HTTPException(status_code=400, detail={"code": exc.code, "message": str(exc)}) from exc
+
+    effective = None
+    if effective_date:
+        try:
+            effective = _date.fromisoformat(effective_date)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail={
+                "code": "BAD_DATE", "message": "effective_date يجب أن تكون YYYY-MM-DD"}) from exc
+
+    rec = STATE.rag.ingest(payload, filename=file.filename or "ملف", tenant_id=user.tenant_id,
+                           acl_tags=tags)
+    if getattr(rec, "status", "") != "indexed":
+        raise HTTPException(status_code=400, detail={
+            "code": "INGEST_FAILED", "message": getattr(rec, "error", "فشل غير معروف")})
+
+    doc_id = rec.id
+    if STATE.storage_backend == "postgres":
+        with STATE.pg.factory.transaction() as conn, conn.cursor() as cur:
+            cur.execute("UPDATE documents SET effective_date = %s, lifecycle = %s WHERE id = %s",
+                        (effective, status_, doc_id))
+    return {"document_id": STATE.pg.rag.external_id(doc_id) if STATE.storage_backend == "postgres" else doc_id,
+            "filename": file.filename, "status": "indexed", "chunks": rec.chunks,
+            "pages": getattr(rec, "pages", 1), "acl_tags": tags,
+            "effective_date": str(effective) if effective else None,
+            "lifecycle": status_, "warnings": extracted.warnings}
+
+
+@app.post("/v1/documents/{document_id}/supersede", tags=["documents"])
+def supersede_document(document_id: str, user: CurrentUser = Depends(current_user)) -> dict[str, Any]:
+    """WP-7.2: أرشفة إصدار قديم — يُستبعد من الاسترجاع الافتراضي فوراً."""
+    if not {"tenant_admin", "admin"} & set(user.roles):
+        raise HTTPException(status_code=403, detail="admin role required")
+    if STATE.storage_backend != "postgres":
+        raise HTTPException(status_code=503, detail="document governance requires PostgreSQL")
+    internal = STATE.pg.rag.aliases.get(document_id, document_id)
+    with STATE.pg.factory.transaction() as conn, conn.cursor() as cur:
+        cur.execute("UPDATE documents SET lifecycle = 'superseded' WHERE id = %s AND tenant_id = %s",
+                    (internal, user.tenant_id))
+        if cur.rowcount == 0:
+            raise HTTPException(status_code=404, detail="document not found")
+    return {"document_id": document_id, "lifecycle": "superseded"}
 
 
 # --------------------------- HITL (WP-3) ---------------------------------

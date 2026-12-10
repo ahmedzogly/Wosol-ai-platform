@@ -1,0 +1,43 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://sovereign-ai.local/contracts/handoff.schema.json",
+  "title": "Agent Handoff Report",
+  "description": "بروتوكول التسليم الملزم بين الوكلاء (docs/ROLE_SPLIT.md §5). أي حقل false = رفض الدمج.",
+  "type": "object",
+  "required": ["agent_id", "phase", "branch", "deliverables", "tests_passed", "security_checks", "known_limitations", "ready_for_review"],
+  "additionalProperties": false,
+  "properties": {
+    "agent_id": { "type": "string", "pattern": "^Agent-0[0-6]-[A-Za-z]+$" },
+    "phase": { "type": "string", "enum": ["P0", "P1", "P2", "P3", "P4"] },
+    "branch": { "type": "string", "pattern": "^feat/.+" },
+    "deliverables": { "type": "array", "minItems": 1, "items": { "type": "string" } },
+    "contracts_touched": {
+      "type": "array",
+      "description": "يجب أن تكون فارغة؛ أي تعديل عقدي يحتاج PR منفصل من Agent 00",
+      "items": { "type": "string" }
+    },
+    "tests_passed": { "type": "boolean" },
+    "test_summary": {
+      "type": "object",
+      "properties": {
+        "total": { "type": "integer", "minimum": 0 },
+        "passed": { "type": "integer", "minimum": 0 },
+        "coverage": { "type": "string" }
+      }
+    },
+    "security_checks": {
+      "type": "object",
+      "required": ["no_hardcoded_secrets", "ssrf_protection_verified", "sovereignty_policy_enforced", "llm_calls_go_through_gateway"],
+      "properties": {
+        "no_hardcoded_secrets": { "type": "boolean" },
+        "ssrf_protection_verified": { "type": "boolean" },
+        "sovereignty_policy_enforced": { "type": "boolean" },
+        "llm_calls_go_through_gateway": { "type": "boolean" },
+        "acl_filter_enforced": { "type": "boolean" },
+        "pii_redaction_verified": { "type": "boolean" }
+      }
+    },
+    "known_limitations": { "type": "array", "items": { "type": "string" } },
+    "ready_for_review": { "type": "boolean" }
+  }
+}

@@ -1,0 +1,15 @@
+# أسرار
+infra/.env
+*.pem
+*.key
+certs/
+models/
+# Python
+__pycache__/
+*.pyc
+.pytest_cache/
+.venv/
+# Node
+node_modules/
+.next/
+out/

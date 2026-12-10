@@ -31,9 +31,11 @@ from gateway.policy import PolicyViolation, Tier
 from gateway.ssrf import SSRFError
 from rag.acl import ACLPolicy, AclContext
 from rag.pipeline import ArabicRagPipeline
+from pg_state import boot_pg
 from rag.ports import HashingEmbedder
 
 DEMO_TENANT = "11111111-1111-1111-1111-111111111111"
+DEMO_TENANT_SLUG = "demo-tenant"   # نفس معرّف seed.sql (uuid5) لتطابق طبعات القاعدة
 
 # --------------------------------------------------------------------------
 # الحالة (في الإنتاج: Dependency Injection + Postgres repos)
@@ -46,7 +48,21 @@ class DemoTransport:
                  {"id": "demo-embed", "dim": 64}], 3.0)
 
     def chat_probe(self, url, api_key, model):
-        return {"ok": True, "status": 200}
+        return {"ok": True, "status": 200, "json": {}}
+
+    def chat(self, url, api_key, payload):
+        """مزوّد وهمي يعيد نصاً فارغاً: يُفعّل المُركّب الحتمي (بلا اختراع أرقام)."""
+        return {"text": "", "tokens_in": 0, "tokens_out": 0, "latency_ms": 1,
+                "model": payload.get("model")}
+
+    def embed(self, url, api_key, model, inputs):
+        import hashlib as _h
+        vecs = []
+        for text in inputs:
+            h = _h.sha256(text.encode()).digest()
+            vecs.append([(h[i % len(h)] / 255.0) for i in range(1024)])
+        return {"vectors": vecs, "tokens": sum(len(t.split()) for t in inputs), "latency_ms": 1,
+                "model": model}
 
 
 class AppState:
@@ -71,7 +87,23 @@ class AppState:
             collection_tag="demo", embedder=HashingEmbedder(dim=64),
             redact=lambda t: (redact_for_llm(t), None),
         )
-        self.agent = SovereignAgent(gateway=self.gateway, retriever=self.rag, audit=self.ledger)
+        # WP-1: التخزين والتدقيق على PostgreSQL/pgvector إن أمكن (وإلا ذاكرة في التطوير)
+        self.storage_backend = "memory"
+        self.degraded_reason: str | None = None
+        boot = boot_pg(existing_tenant_id=DEMO_TENANT,
+                       tenant_slug=DEMO_TENANT_SLUG,
+                       tenant_name_ar="شركة القاهرة المالية (عرض)")
+        if boot is not None:
+            self.pg = boot
+            self.ledger = boot.ledger
+            self.rag = boot.rag          # استرجاع حقيقي على pgvector (1024 بعداً)
+            self.storage_backend = "postgres"
+        from agents.narrator import GatewayNarrator
+        from audit.hash_chain import HashChainedLedger as _L
+        self.agent = SovereignAgent(
+            gateway=self.gateway, retriever=self.rag, audit=self.ledger,
+            narrator=GatewayNarrator(gateway=self.gateway),
+        )
         self.policies = [
             ACLPolicy(resource_tag="hr", allow_roles=("dept_admin", "tenant_admin"), dept_id="dept-hr"),
             ACLPolicy(resource_tag="legal:contracts", allow_roles=("employee", "dept_admin"),
@@ -93,6 +125,10 @@ class AppState:
         return out
 
     def _bootstrap_demo(self) -> None:
+        """يزرع المستندات التجريبية في المتجر الحالي — idempotent في الحالتين."""
+        if self.storage_backend == "postgres":
+            self._audit_fields = type(self)._audit_fields  # لا تغيير
+
         demo = self.gateway.register_provider(
             slug="demo-onprem", display_name="Demo On-Prem (Offline)",
             base_url="https://demo.internal/v1", api_key="sk-demo-only-not-a-secret",
@@ -118,7 +154,20 @@ class AppState:
         )
 
 
+    # -------------------- WP-4: حارس الإقلاع الصارم --------------------
+    def startup_guard(self) -> None:
+        """يفشل الإقلاع (exit 78) عند تهيئة إنتاج غير آمنة — لا 'تحذير ونكمل'."""
+        from security_boot import check_environment, install_log_redaction
+
+        report = check_environment(os.environ)
+        install_log_redaction()
+        if report.production and not report.ok:
+            from security_boot import StartupGuardError
+            raise StartupGuardError("; ".join(report.problems))
+
+
 STATE = AppState()
+STATE.startup_guard()
 
 
 # --------------------------------------------------------------------------

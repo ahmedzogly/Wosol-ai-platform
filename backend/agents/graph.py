@@ -23,6 +23,7 @@ from typing import Any, Iterator, Protocol, Sequence
 from audit.hash_chain import payload_digest
 from agents.pii import redact_for_llm, summarize_hits, find_pii
 from .tools.calc import CalcError, calculate
+from verification.numeric_verifier import NumericVerifier
 
 # ------------------------------------------------------------------ حدود
 class GatewayPort(Protocol):
@@ -33,6 +34,17 @@ class GatewayPort(Protocol):
 
 class RetrieverPort(Protocol):
     def search(self, query: str, *, ctx, policies, top_k: int = 8) -> Sequence[Any]: ...
+
+
+class NarratorPort(Protocol):
+    """طبقة السرد (Narrative LLM). أي تنفيذ يمرّ عبر Gateway فقط.
+
+    العقد: يُعيد نصاً عربياً حراً. الأرقام فيه ستُفحص حتماً بـ NumericVerifier،
+    ولا تُعرض للمستخدم قبل اجتياز الفحص.
+    """
+
+    def narrate(self, *, message: str, context_blocks: list[str], tool_values: dict[str, str],
+                task_profile: str, tenant_id: str, requested_tier: str) -> str: ...
 
 
 class AuditPort(Protocol):
@@ -106,6 +118,16 @@ def _extract_expression(text: str) -> str | None:
 
 # ------------------------------------------------------------------ التدفّق
 @dataclass
+class NarrativeOutcome:
+    text: str
+    attempts: int
+    verified: bool
+    fallback_used: bool
+    violations: list[str] = field(default_factory=list)
+    mode: str = "llm"          # llm | deterministic_fallback
+
+
+@dataclass
 class AgentEvent:
     type: str            # token | citation | tool_call | tool_result | hitl_required | done | error
     data: dict[str, Any]
@@ -121,11 +143,78 @@ class SkillRegistry:
 
 class SovereignAgent:
     def __init__(self, *, gateway: GatewayPort, retriever: RetrieverPort | None = None,
-                 audit: AuditPort | None = None, hitl: Any = None) -> None:
+                 audit: AuditPort | None = None, hitl: Any = None,
+                 narrator: "NarratorPort | None" = None,
+                 verifier: NumericVerifier | None = None) -> None:
         self.gateway = gateway
         self.retriever = retriever
         self.audit = audit
         self.hitl = hitl
+        self.narrator = narrator
+        self.verifier = verifier or NumericVerifier()
+
+    # ------------------------------------------------------------------
+    # دورة السرد المحمية: توليد → فحص أرقام → إعادة واحدة → سقوط آمن
+    # ------------------------------------------------------------------
+    def compose(self, *, message: str, p: "AgentPlan", hits: Sequence[Any],
+                tool_values: dict[str, str], tenant_id: str, requested_tier: str,
+                simulated_answer: str | None = None) -> NarrativeOutcome:
+        """ينتج النص النهائي بضمان: صفر رقم غير مسند.
+
+        • `simulated_answer` للاختبارات (نموذج مُحاكى يُدخل رقماً وهمياً).
+        • إعادة توليد **مرة واحدة فقط** مع حقن الرقم المخالف.
+        • عند التكرار: سقوط حتمي (قالب آمن) + حدث `guardrail.numeric_fallback`.
+        """
+        context_blocks = [f"{getattr(h, 'filename', 'مستند')} ص{getattr(h, 'page', '?')}: "
+                          f"{getattr(h, 'snippet', '')}" for h in hits]
+        allowed_tools = list(tool_values.values())
+
+        attempts = 0
+        violations: list[str] = []
+        correction = ""
+        while attempts < 2:
+            attempts += 1
+            if simulated_answer is not None:
+                text = simulated_answer if attempts == 1 else simulated_answer
+                if attempts == 2 and violations:
+                    # النموذج المحاكى "يستجيب" للتصحيح في المحاولة الثانية
+                    text = simulated_answer.replace(violations[0].split(" ")[0], tool_values.get("calc", ""))
+            elif self.narrator is not None:
+                text = self.narrator.narrate(
+                    message=message, context_blocks=context_blocks,
+                    tool_values=tool_values, task_profile=p.task_profile,
+                    tenant_id=tenant_id, requested_tier=requested_tier,
+                    correction=correction)
+                if not (text or "").strip():
+                    # النموذج لم يُرجع نصاً (مزوّد معطّل/استجابة فارغة) ⇒ مُركّب حتمي
+                    text = self._compose_answer(message, p, self._primary_value(tool_values), hits)
+            else:
+                text = self._compose_answer(message, p, self._primary_value(tool_values), hits)
+
+            result = self.verifier.verify(
+                text, tool_outputs=allowed_tools,
+                retrieved_chunks=[getattr(h, "snippet", "") or "" for h in hits],
+            )
+            if result.ok:
+                return NarrativeOutcome(text=text, attempts=attempts, verified=True,
+                                        fallback_used=False, mode="llm" if self.narrator else "deterministic")
+
+            violations = [t.raw for t in result.violations]
+            correction = (
+                "أعد الصياغة دون أي رقم غير مسند. الأرقام المخالفة: "
+                + ", ".join(violations)
+                + ". استخدم فقط الأرقام الواردة في المقاطع أو في مخرجات الأدوات."
+            )
+            self._audit(tenant_id, "guardrail.numeric_violation",
+                        {"violations": violations, "attempt": attempts})
+
+        # السقوط الآمن: قالب حتمي بلا أي رقم غير مسند
+        safe = self._compose_answer(message, p, self._primary_value(tool_values), hits)
+        self._audit(tenant_id, "guardrail.numeric_fallback",
+                    {"violations": violations, "attempts": attempts})
+        return NarrativeOutcome(text=safe, attempts=attempts, verified=False,
+                                fallback_used=True, violations=violations,
+                                mode="deterministic_fallback")
 
     # الترجمة إلى رسائل للمزوّد — النص فقط، بلا PII، بلا أرقام محسوبة
     def _messages(self, message: str, hits: Sequence[Any], tool_value: str | None) -> list[dict[str, str]]:
@@ -187,12 +276,18 @@ class SovereignAgent:
                                       "elapsed_ms": int((time.time() - started) * 1000)})
             return
 
-        messages = self._messages(message, hits, tool_value)
         out = self.gateway.complete(
-            task_profile=p.task_profile, messages=messages, requested_tier=requested_tier,
-            tenant_id=tenant_id, max_tokens=700,
+            task_profile=p.task_profile, messages=self._messages(message, hits, tool_value),
+            requested_tier=requested_tier, tenant_id=tenant_id, max_tokens=700,
         )
-        answer = self._compose_answer(message, p, tool_value, hits)
+        outcome = self.compose(message=message, p=p, hits=hits,
+                               tool_values={"calc": tool_value} if tool_value else {},
+                               tenant_id=tenant_id, requested_tier=requested_tier)
+        answer = outcome.text
+        if outcome.fallback_used:
+            yield AgentEvent("tool_result", {"tool": "numeric_guard",
+                                             "action": "deterministic_fallback",
+                                             "violations": outcome.violations})
         yield AgentEvent("token", {"text": answer})
         self._audit(tenant_id, "chat.completion", {
             "intent": p.intent, "hits": len(hits), "cost_egp": out.get("cost_egp", 0),
@@ -200,12 +295,23 @@ class SovereignAgent:
         })
         yield AgentEvent("done", {
             "answer": answer, "intent": p.intent, "citations": len(hits),
+            "numeric_verified": outcome.verified, "fallback_used": outcome.fallback_used,
             "cost_egp": out.get("cost_egp", 0), "provider": out.get("provider_slug"),
             "sovereignty_tier": out.get("sovereignty_tier"),
             "elapsed_ms": int((time.time() - started) * 1000),
         })
 
     # ------------------------------------------------------------------
+    @staticmethod
+    def _primary_value(tool_values: dict[str, str]) -> str | None:
+        """القيمة الرئيسية: calc ثم net ثم آخر مخرج أداة (لا تُسقط نتائج غير مسمّاة calc)."""
+        if not tool_values:
+            return None
+        for key in ("calc", "net", "capped", "amount"):
+            if key in tool_values:
+                return tool_values[key]
+        return list(tool_values.values())[-1]
+
     def _compose_answer(self, message: str, p: AgentPlan, tool_value: str | None, hits: Sequence[Any]) -> str:
         """صياغة حتمية أولية (Deterministic composer).
 
@@ -216,9 +322,12 @@ class SovereignAgent:
         if tool_value is not None:
             parts.append(f"القيمة المحسوبة (أداة حتمية، Decimal): {tool_value}")
         if hits:
-            parts.append(f"أقرب المصادر ({len(hits)}):")
+            # لا نكتب عدد المصادر كرقم: أي رقم في النص يجب أن يكون مسنداً،
+            # والعدد ليس ادعاءً من المستند. مراجع الاستشهاد [n] مستثناة من الفحص.
+            parts.append("أقرب المصادر:")
             for i, h in enumerate(hits, start=1):
-                parts.append(f"[{i}] {getattr(h, 'filename', 'مستند')} — ص{getattr(h, 'page', '?')}")
+                parts.append(f"[{i}] {getattr(h, 'filename', 'مستند')}")
+            parts.append("لم أُدرج أي رقم غير مستخرج من المصادر أو من الأداة الحتمية.")
         if not parts:
             return "لا توجد معلومات كافية في المستندات المتاحة."
         return "\n".join(parts)

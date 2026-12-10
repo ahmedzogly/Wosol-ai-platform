@@ -1,0 +1,16 @@
+{
+  "gate": "live-probe",
+  "generated_at": "2026-12-10T16:13:04Z",
+  "endpoint": "https://backend.sovereigneg.com/v1/models",
+  "api_key_present": false,
+  "anonymous": {
+    "status": 401,
+    "latency_ms": 646,
+    "detail": "auth required"
+  },
+  "authenticated": {
+    "status": null,
+    "note": "لا يوجد مفتاح في البيئة — لا يمكن قياس live"
+  },
+  "live_metrics_available": false
+}

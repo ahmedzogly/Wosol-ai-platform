@@ -1,0 +1,177 @@
+"""AC-4: حارس الإقلاع الصارم + منع تسرّب الأسرار (سجلات، استجابات، سجل تدقيق)."""
+import base64
+import logging
+import os
+import sys
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
+from security_boot import (  # noqa: E402
+    REDACTED,
+    RedactionFilter,
+    Secrets,
+    StartupGuardError,
+    check_environment,
+    redact_error_detail,
+    run_startup_guard,
+    scrub,
+)
+
+GOOD_KEK = base64.b64encode(os.urandom(32)).decode()
+FAKE_KEY = "sk-test-secret-9999"
+
+
+def _env(**over):
+    base = {"APP_ENV": "development", "DEMO_AUTH_ENABLED": "true"}
+    base.update(over)
+    return base
+
+
+# ------------------------------ حارس الإقلاع ------------------------------
+def test_development_allows_demo_auth():
+    report = check_environment(_env())
+    assert report.ok and not report.production
+
+
+def test_production_with_demo_auth_refuses_to_start():
+    with pytest.raises(StartupGuardError) as exc:
+        run_startup_guard(_env(APP_ENV="production", DEMO_AUTH_ENABLED="true",
+                              PROVIDER_KEY_ENC_KEY=GOOD_KEK,
+                              DATABASE_DSN="postgresql://u:Strong!Pass@db:5432/x"))
+    assert "DEMO_AUTH_ENABLED" in str(exc.value)
+    assert exc.value.exit_code == 78
+
+
+def test_production_with_default_kek_refuses_to_start():
+    with pytest.raises(StartupGuardError) as exc:
+        run_startup_guard(_env(APP_ENV="production", DEMO_AUTH_ENABLED="false",
+                              PROVIDER_KEY_ENC_KEY="REPLACE_WITH_32_BYTE_BASE64_KEY",
+                              DATABASE_DSN="postgresql://u:Strong!Pass@db:5432/x"))
+    assert "PROVIDER_KEY_ENC_KEY" in str(exc.value)
+
+
+def test_production_with_missing_kek_refuses_to_start():
+    with pytest.raises(StartupGuardError):
+        run_startup_guard(_env(APP_ENV="production", DEMO_AUTH_ENABLED="false",
+                              DATABASE_DSN="postgresql://u:Strong!Pass@db:5432/x"))
+
+
+def test_production_with_weak_db_password_refuses_to_start():
+    with pytest.raises(StartupGuardError) as exc:
+        run_startup_guard(_env(APP_ENV="production", DEMO_AUTH_ENABLED="false",
+                              PROVIDER_KEY_ENC_KEY=GOOD_KEK,
+                              DATABASE_DSN="postgresql://app:postgres@db:5432/x"))
+    assert "DATABASE_DSN" in str(exc.value)
+
+
+def test_production_with_good_config_starts():
+    report = run_startup_guard(_env(APP_ENV="production", DEMO_AUTH_ENABLED="false",
+                                   PROVIDER_KEY_ENC_KEY=GOOD_KEK, EGRESS_MODE="air_gapped",
+                                   DATABASE_DSN="postgresql://app:S7rong#Pass@db:5432/x"))
+    assert report.ok
+
+
+def test_production_with_bad_kek_length_refuses():
+    short = base64.b64encode(b"tooshort").decode()
+    with pytest.raises(StartupGuardError):
+        run_startup_guard(_env(APP_ENV="production", DEMO_AUTH_ENABLED="false",
+                              PROVIDER_KEY_ENC_KEY=short,
+                              DATABASE_DSN="postgresql://app:S7rong#Pass@db:5432/x"))
+
+
+# ------------------------------ تنقيح الأسرار ------------------------------
+@pytest.mark.parametrize("text", [
+    "key=sk-test-secret-9999",
+    "Authorization: Bearer abcdef1234567890",
+    "api_key: sk-live-ABCDEFGH12345",
+    "password=SuperSecret123",
+    "PROVIDER_KEY_ENC_KEY=abcdefghijklmnop==",
+])
+def test_scrub_removes_secret_patterns(text):
+    cleaned = scrub(text)
+    assert REDACTED in cleaned
+    for fragment in ("9999", "abcdef1234567890", "ABCDEFGH12345", "SuperSecret123", "abcdefghijklmnop"):
+        assert fragment not in cleaned
+
+
+def test_scrub_is_idempotent_and_safe_on_empty():
+    assert scrub("") == ""
+    once = scrub("token sk-abcdefgh1234")
+    assert scrub(once) == once
+
+
+def test_log_filter_redacts_before_emitting(caplog):
+    logger = logging.getLogger("test.secrets")
+    logger.addFilter(RedactionFilter())
+    with caplog.at_level(logging.INFO, logger="test.secrets"):
+        logger.info("provider call with key sk-test-secret-9999 failed")
+    assert "sk-test-secret-9999" not in caplog.text
+    assert REDACTED in caplog.text
+
+
+def test_error_detail_never_leaks_key():
+    err = ValueError(f"invalid provider api_key={FAKE_KEY}")
+    detail = redact_error_detail(err)
+    assert FAKE_KEY not in detail["message"]
+    assert detail["type"] == "ValueError"
+
+
+def test_secrets_container_never_prints_plaintext():
+    s = Secrets([FAKE_KEY, "sk-second-9876"])
+    assert FAKE_KEY not in repr(s) and FAKE_KEY not in str(s)
+    assert s.values() == [FAKE_KEY, "sk-second-9876"]
+
+
+# ------------------------------ API + التسجيل ------------------------------
+def test_api_validation_error_and_401_do_not_echo_secret():
+    from fastapi.testclient import TestClient
+    from app import app
+
+    client = TestClient(app)
+    body = {"slug": "leaky", "display_name": "Leaky",
+            "base_url": "https://api.example.com/v1", "api_key": FAKE_KEY,
+            "sovereignty_tier": "global_cloud"}
+    # 403: بلا دور admin (لا تُعاد الأسرار)
+    r403 = client.post("/v1/admin/providers", json=body, headers={"x-demo-user": "hr-admin"})
+    assert r403.status_code == 403 and FAKE_KEY not in r403.text
+    # 401: هوية مجهولة
+    r401 = client.get("/v1/admin/providers", headers={"x-demo-user": "nobody"})
+    assert r401.status_code == 401 and FAKE_KEY not in r401.text
+    # 422: base_url غير صالح مع مفتاح في الحمولة
+    bad = {**body, "base_url": "http://169.254.169.254/v1"}
+    r422 = client.post("/v1/admin/providers", json=bad, headers={"x-demo-user": "auditor"})
+    assert r422.status_code == 422 and FAKE_KEY not in r422.text
+    # سجل التدقيق لا يحتوي المفتاح
+    entries = client.get("/v1/audit/entries", headers={"x-demo-user": "auditor"}).text
+    assert FAKE_KEY not in entries
+
+
+# ------------------------ حارس الإقلاع داخل التطبيق ------------------------
+def test_app_startup_refuses_insecure_production(monkeypatch):
+    """`import app` في بيئة إنتاج غير آمنة يفشل — قبل قبول أي طلب."""
+    import importlib
+    import sys as _sys
+
+    monkeypatch.setenv("APP_ENV", "production")
+    monkeypatch.setenv("DEMO_AUTH_ENABLED", "true")
+    monkeypatch.delenv("PROVIDER_KEY_ENC_KEY", raising=False)
+    monkeypatch.delenv("DATABASE_DSN", raising=False)
+    _sys.modules.pop("app", None)
+    with pytest.raises(StartupGuardError) as exc:
+        importlib.import_module("app")
+    assert "DEMO_AUTH_ENABLED" in str(exc.value)
+    assert exc.value.exit_code == 78
+
+
+def test_app_startup_ok_in_development(monkeypatch):
+    import importlib
+    import sys as _sys
+
+    monkeypatch.setenv("APP_ENV", "development")
+    monkeypatch.setenv("DEMO_AUTH_ENABLED", "true")
+    _sys.modules.pop("app", None)
+    module = importlib.import_module("app")
+    assert module.app is not None

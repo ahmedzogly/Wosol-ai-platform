@@ -17,9 +17,9 @@ INSERT INTO departments (id, tenant_id, code, name_ar) VALUES
 ON CONFLICT DO NOTHING;
 
 INSERT INTO app_users (id, tenant_id, subject, dept_id, roles) VALUES
-  ('u0000000-0000-0000-0000-000000000001', '11111111-1111-1111-1111-111111111111', 'kc-hr-admin',  'a0000000-0000-0000-0000-00000000000a', '{employee,dept_admin}'),
-  ('u0000000-0000-0000-0000-000000000002', '11111111-1111-1111-1111-111111111111', 'kc-legal-mgr', 'b0000000-0000-0000-0000-00000000000b', '{employee}'),
-  ('u0000000-0000-0000-0000-000000000003', '11111111-1111-1111-1111-111111111111', 'kc-auditor',   NULL, '{auditor,tenant_admin}')
+  ('e0000000-0000-0000-0000-000000000001', '11111111-1111-1111-1111-111111111111', 'kc-hr-admin',  'a0000000-0000-0000-0000-00000000000a', '{employee,dept_admin}'),
+  ('e0000000-0000-0000-0000-000000000002', '11111111-1111-1111-1111-111111111111', 'kc-legal-mgr', 'b0000000-0000-0000-0000-00000000000b', '{employee}'),
+  ('e0000000-0000-0000-0000-000000000003', '11111111-1111-1111-1111-111111111111', 'kc-auditor',   NULL, '{auditor,tenant_admin}')
 ON CONFLICT DO NOTHING;
 
 -- سياسات ACL: مستندات الموارد البشرية لا تُرى من الإدارة القانونية
@@ -40,13 +40,17 @@ ON CONFLICT DO NOTHING;
 
 INSERT INTO provider_models (provider_id, model_name, supports_tools, supports_json, context_window) VALUES
   ('f0000000-0000-0000-0000-000000000001', 'Qwen3.8-27B-FP8', TRUE, TRUE, 32768),
-  ('f0000000-0000-0000-0000-000000000002', 'Qwen3.8-27B-FP8', TRUE, TRUE, 32768)
+  ('f0000000-0000-0000-0000-000000000002', 'Qwen3.8-27B-FP8', TRUE, TRUE, 32768),
+  ('f0000000-0000-0000-0000-000000000002', 'embeddinggemma-300m', FALSE, FALSE, 8192)
 ON CONFLICT DO NOTHING;
 
 INSERT INTO model_routes (tenant_id, task_profile, priority, provider_id, model_name, min_tier, cost_in_per_1k, cost_out_per_1k) VALUES
   ('11111111-1111-1111-1111-111111111111', 'chat_fast',      0, 'f0000000-0000-0000-0000-000000000001', 'Qwen3.8-27B-FP8', 'air_gapped',      0.00, 0.00),
   ('11111111-1111-1111-1111-111111111111', 'chat_reasoning', 0, 'f0000000-0000-0000-0000-000000000001', 'Qwen3.8-27B-FP8', 'air_gapped',      0.00, 0.00),
-  ('11111111-1111-1111-1111-111111111111', 'chat_fast',      1, 'f0000000-0000-0000-0000-000000000002', 'Qwen3.8-27B-FP8', 'egypt_sovereign', 0.05, 0.15)
+  ('11111111-1111-1111-1111-111111111111', 'chat_fast',      1, 'f0000000-0000-0000-0000-000000000002', 'Qwen3.8-27B-FP8', 'egypt_sovereign', 0.05, 0.15),
+  -- مسار SovereignEG الافتراضي (WP-2): الاستدلال + التضمين العربي، تكلفة EGP لكل 1K توكن
+  ('11111111-1111-1111-1111-111111111111', 'chat_reasoning', 0, 'f0000000-0000-0000-0000-000000000002', 'Qwen3.8-27B-FP8', 'egypt_sovereign', 0.005, 0.010),
+  ('11111111-1111-1111-1111-111111111111', 'embedding',      0, 'f0000000-0000-0000-0000-000000000002', 'embeddinggemma-300m', 'egypt_sovereign', 0.0001, 0.00)
 ON CONFLICT DO NOTHING;
 
 -- مجموعة مستندات واحدة لكل إدارة (لاختبار عزل الصلاحيات)

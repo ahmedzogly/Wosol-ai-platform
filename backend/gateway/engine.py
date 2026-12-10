@@ -22,6 +22,7 @@ import httpx
 from .crypto import SealedKey, fingerprint, open_sealed, seal
 from .policy import (
     PolicyViolation,
+    is_provider_eligible,
     ProviderRef,
     Tier,
     estimate_cost_egp,
@@ -102,6 +103,10 @@ class DiscoveryTransport(Protocol):
 
     def chat_probe(self, url: str, api_key: str, model: str) -> dict: ...
 
+    def embed(self, url: str, api_key: str, model: str, inputs: list[str]) -> dict: ...
+
+    def chat(self, url: str, api_key: str, payload: dict) -> dict: ...
+
 
 class HttpDiscovery:
     """عميل حقيقي: بلا متابعة إعادة توجيه، بمهل صارمة، وقيد حجم."""
@@ -127,6 +132,24 @@ class HttpDiscovery:
         data = r.json()
         return list(data.get("data") or []), elapsed
 
+    def chat(self, url: str, api_key: str, payload: dict) -> dict:
+        """نداء محادثة حقيقي: يُعيد النص + usage (لحساب التكلفة الفعلية)."""
+        started = time.perf_counter()
+        r = self._client.post(url, headers={"Authorization": f"Bearer {api_key}"}, json=payload)
+        if r.status_code in (301, 302, 307, 308):
+            raise SSRFError("provider attempted a redirect — refused")
+        r.raise_for_status()
+        body = r.json() or {}
+        usage = body.get("usage") or {}
+        text = ""
+        if body.get("choices"):
+            text = (body["choices"][0].get("message") or {}).get("content") or ""
+        return {"text": text,
+                "tokens_in": int(usage.get("prompt_tokens") or 0),
+                "tokens_out": int(usage.get("completion_tokens") or 0),
+                "latency_ms": int((time.perf_counter() - started) * 1000),
+                "model": body.get("model", payload.get("model"))}
+
     def chat_probe(self, url: str, api_key: str, model: str) -> dict:
         r = self._client.post(
             url,
@@ -135,12 +158,50 @@ class HttpDiscovery:
         )
         if r.status_code in (301, 302, 307, 308):
             raise SSRFError("provider attempted a redirect — refused")
-        return {"ok": r.status_code < 500, "status": r.status_code}
+        return {"ok": r.status_code < 500, "status": r.status_code, "json": _safe_json(r)}
+
+    def embed(self, url: str, api_key: str, model: str, inputs: list[str]) -> dict:
+        started = time.perf_counter()
+        r = self._client.post(url, headers={"Authorization": f"Bearer {api_key}"},
+                              json={"model": model, "input": inputs})
+        elapsed = (time.perf_counter() - started) * 1000
+        if r.status_code in (301, 302, 307, 308):
+            raise SSRFError("provider attempted a redirect — refused")
+        r.raise_for_status()
+        body = r.json()
+        vectors = [row["embedding"] for row in (body.get("data") or [])]
+        if len(vectors) != len(inputs):
+            raise ValueError(f"provider returned {len(vectors)} vectors for {len(inputs)} inputs")
+        usage = body.get("usage") or {}
+        return {"vectors": vectors, "tokens": int(usage.get("prompt_tokens") or usage.get("total_tokens") or 0),
+                "latency_ms": int(elapsed), "model": body.get("model", model)}
+
+
+def _safe_json(response) -> dict:
+    try:
+        return response.json() if response.content else {}
+    except Exception:  # noqa: BLE001
+        return {}
 
 
 # --------------------------------------------------------------------------
 # المحرك
 # --------------------------------------------------------------------------
+@dataclass
+class CostModel:
+    """تكلفة المزوّد بالجنيه المصري لكل مليون توكن (من أمر التكليف)."""
+    input_per_1m: float = 5.00
+    output_per_1m: float = 10.00
+    embed_per_1m: float = 0.10
+
+    def chat_cost(self, tokens_in: int, tokens_out: int) -> float:
+        return round(tokens_in / 1_000_000 * self.input_per_1m
+                     + tokens_out / 1_000_000 * self.output_per_1m, 6)
+
+    def embed_cost(self, tokens: int) -> float:
+        return round(tokens / 1_000_000 * self.embed_per_1m, 6)
+
+
 class SovereignModelGateway:
     def __init__(
         self,
@@ -150,6 +211,7 @@ class SovereignModelGateway:
         audit_sink: Callable[[dict[str, Any]], None] | None = None,
         allow_private_hosts: bool = False,
         resolver: Callable[..., Any] | None = None,
+        cost_model: "CostModel | None" = None,
     ) -> None:
         self._kek = kek
         self._transport = transport or HttpDiscovery()
@@ -158,6 +220,7 @@ class SovereignModelGateway:
         # resolver قابل للحقن: يُستخدم فقط في وضع العرض/الاختبار (نطاقات وهمية).
         # في الإنتاج يبقى socket.getaddrinfo (القيمة الافتراضية في ssrf.py).
         self._resolver = resolver
+        self.cost_model = cost_model or CostModel()
         self.providers: dict[str, Provider] = {}
         self.routes: list[Route] = []
         self.spent_egp: dict[str, float] = {}     # tenant_id -> استهلاك الشهر
@@ -297,7 +360,96 @@ class SovereignModelGateway:
             "is_blocked": is_budget_exceeded(spent, cap),
         }
 
+    # --------------------- تضمين (WP-2) -------------------------------
+    def embed(self, *, model: str, inputs: list[str],
+              requested_tier: Tier | str = Tier.EGYPT_SOVEREIGN,
+              tenant_id: str | None = None) -> list[list[float]]:
+        """تضمين عبر نفس بوابة السياسة والتكلفة والتدقيق."""
+        requested = Tier.parse(requested_tier)
+        provider, route = self._decide_embedding(model, requested, tenant_id)
+        key = open_sealed(provider.sealed, self._kek, provider_slug=provider.slug,
+                          tenant_id=provider.tenant_id)  # type: ignore[arg-type]
+        result = self._transport.embed(f"{provider.base_url}/embeddings", key, model, inputs)
+        del key
+        cost = self.cost_model.embed_cost(result.get("tokens", 0))
+        self.spent_egp[tenant_id or ""] = self.spent_egp.get(tenant_id or "", 0.0) + cost
+        self._audit({"action": "embed.completion", "tenant_id": tenant_id,
+                     "provider_id": provider.id, "model_name": model,
+                     "sovereignty_tier": provider.tier.label, "cost_egp": cost,
+                     "usage": {"tokens": result.get("tokens", 0)}})
+        return result["vectors"]
+
+    def _decide_embedding(self, model: str, requested: Tier,
+                          tenant_id: str | None) -> tuple[Provider, Route]:
+        """مسارات التضمين: يطابق model_name ثم يعود لسياسة السيادة العامة."""
+        candidates = [r for r in self.routes if r.task_profile == "embedding" and r.is_enabled
+                      and r.model_name == model]
+        if candidates:
+            refs = [self.providers[r.provider_id].ref() for r in candidates]
+            decision = select_provider(requested, refs)
+            return self.providers[decision.provider.id], next(
+                r for r in candidates if r.provider_id == decision.provider.id)
+        # لا مسار تضمين صريح ⇒ أي مزوّد مؤهل يخدم النموذج
+        for prov in self.providers.values():
+            if prov.status == "active" and any(m.model_name == model for m in prov.models):
+                if is_provider_eligible(prov.ref(), requested):
+                    return prov, Route("embedding", 0, prov.id, model, requested)
+        raise PolicyViolation(f"no eligible provider for embedding model {model!r}",
+                              requested_tier=requested, code="NO_ELIGIBLE_PROVIDER")
+
     # ------------------------- الاستدعاء -------------------------------
+    def complete_text(
+        self,
+        *,
+        task_profile: str,
+        messages: list[dict[str, str]],
+        requested_tier: Tier | str,
+        tenant_id: str | None = None,
+        max_tokens: int = 700,
+        temperature: float = 0.1,
+    ) -> dict[str, Any]:
+        """نداء محادثة حقيقي يُعيد النص + التكلفة الفعلية + usage (WP-3/WP-5)."""
+        requested = Tier.parse(requested_tier)
+        status = self.budget_status(tenant_id or "")
+        if status["is_blocked"]:
+            self._audit({"action": "budget.blocked", "tenant_id": tenant_id,
+                         "sovereignty_tier": requested.label})
+            raise PolicyViolation("monthly budget cap reached", requested_tier=requested,
+                                  code="BUDGET_EXCEEDED")
+        try:
+            provider, route = self.decide(task_profile, requested, tenant_id)
+        except PolicyViolation as exc:
+            self._audit({"action": "route.denied", "tenant_id": tenant_id,
+                         "sovereignty_tier": requested.label, "code": exc.code,
+                         "task_profile": task_profile})
+            raise
+
+        key = open_sealed(provider.sealed, self._kek, provider_slug=provider.slug,
+                          tenant_id=provider.tenant_id)  # type: ignore[arg-type]
+        payload = {"model": route.model_name, "messages": messages,
+                   "max_tokens": max_tokens, "temperature": temperature,
+                   **{k: v for k, v in provider.extra_body.items() if k != "reasoning_effort"}}
+        if "reasoning_effort" in provider.extra_body:
+            payload["reasoning_effort"] = provider.extra_body["reasoning_effort"].get(
+                task_profile, provider.extra_body["reasoning_effort"].get("default", "medium"))
+        result = self._transport.chat(f"{provider.base_url}/chat/completions", key, payload)
+        del key
+
+        cost = self.cost_model.chat_cost(result["tokens_in"], result["tokens_out"])
+        self.spent_egp[tenant_id or ""] = self.spent_egp.get(tenant_id or "", 0.0) + cost
+        self._audit({"action": "chat.completion", "tenant_id": tenant_id,
+                     "provider_id": provider.id, "model_name": route.model_name,
+                     "sovereignty_tier": provider.tier.label, "cost_egp": cost,
+                     "usage": {"prompt_tokens": result["tokens_in"],
+                               "completion_tokens": result["tokens_out"]},
+                     "latency_ms": result["latency_ms"]})
+        return {"text": result["text"], "provider_id": provider.id,
+                "provider_slug": provider.slug, "model": route.model_name,
+                "sovereignty_tier": provider.tier.label, "cost_egp": cost,
+                "usage": {"prompt_tokens": result["tokens_in"],
+                          "completion_tokens": result["tokens_out"]},
+                "latency_ms": result["latency_ms"]}
+
     def complete(
         self,
         *,

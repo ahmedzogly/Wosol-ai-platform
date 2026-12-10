@@ -18,10 +18,11 @@ from typing import Any, Iterator
 
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.responses import FileResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
 
 from agents.graph import AgentEvent, SovereignAgent
+from agents.hitl import HitlError, HitlQueue
 from agents.pii import redact_for_llm, summarize_hits
 from agents.tools.calc import CalcError, calculate
 from audit.hash_chain import HashChainedLedger
@@ -111,6 +112,19 @@ class AppState:
                       dept_id="dept-legal"),
             ACLPolicy(resource_tag="public"),
         ]
+        self.hitl = HitlQueue(audit=self.ledger,
+                              allow_self_approval=(os.getenv("APP_ENV", "development") != "production"))
+        self.sql_ro = None
+        if self.storage_backend == "postgres":
+            from agents.tools.sql_ro import ReadOnlySql
+            try:
+                self.sql_ro = ReadOnlySql(
+                    self.pg.factory,
+                    allowed_views=os.getenv("SQL_RO_VIEWS", "v_documents_public,v_costs_by_day").split(","),
+                    max_rows=int(os.getenv("SQL_RO_MAX_ROWS", "200")),
+                    timeout_ms=int(os.getenv("SQL_RO_TIMEOUT_MS", "3000")))
+            except Exception:  # noqa: BLE001 - التدهور الرشيق
+                self.sql_ro = None
         self.oidc = OidcValidator.from_env()      # None ⇒ وضع تطوير (محظور في الإنتاج)
         self._bootstrap_demo()
 
@@ -355,12 +369,115 @@ def calc(body: CalcBody, user: CurrentUser = Depends(current_user)) -> dict[str,
         raise HTTPException(status_code=400, detail={"code": "CALC_REJECTED", "message": str(exc)}) from exc
 
 
+# --------------------------- HITL (WP-3) ---------------------------------
+class HitlRequestBody(BaseModel):
+    tool: str = Field(min_length=1, max_length=64)
+    arguments: dict[str, Any] = Field(default_factory=dict)
+    reason: str = ""
+
+
+class HitlDecisionBody(BaseModel):
+    note: str = ""
+
+
+@app.post("/v1/hitl/requests", tags=["hitl"], status_code=201)
+def hitl_create(body: HitlRequestBody, user: CurrentUser = Depends(current_user)) -> dict[str, Any]:
+    """إنشاء طلب موافقة بشرية لأي أداة ذات أثر خارجي."""
+    req = STATE.hitl.request(tool=body.tool, arguments=body.arguments,
+                             requested_by=user.user_id or "unknown",
+                             tenant_id=user.tenant_id, reason=body.reason)
+    return req.public()
+
+
+@app.get("/v1/hitl/requests", tags=["hitl"])
+def hitl_list(user: CurrentUser = Depends(current_user)) -> list[dict[str, Any]]:
+    return [r.public() for r in STATE.hitl.pending(tenant_id=user.tenant_id)]
+
+
+@app.post("/v1/hitl/requests/{request_id}/approve", tags=["hitl"])
+def hitl_approve(request_id: str, body: HitlDecisionBody,
+                 user: CurrentUser = Depends(current_user)) -> dict[str, Any]:
+    if not {"tenant_admin", "admin"} & set(user.roles):
+        raise HTTPException(status_code=403, detail="approver role required")
+    try:
+        req = STATE.hitl.approve(request_id, approver=user.user_id or "unknown", note=body.note)
+    except HitlError as exc:
+        raise HTTPException(status_code=400, detail={"code": exc.code, "message": str(exc)}) from exc
+    return req.public()
+
+
+@app.post("/v1/hitl/requests/{request_id}/reject", tags=["hitl"])
+def hitl_reject(request_id: str, body: HitlDecisionBody,
+                user: CurrentUser = Depends(current_user)) -> dict[str, Any]:
+    if not {"tenant_admin", "admin"} & set(user.roles):
+        raise HTTPException(status_code=403, detail="approver role required")
+    try:
+        req = STATE.hitl.reject(request_id, approver=user.user_id or "unknown", note=body.note)
+    except HitlError as exc:
+        raise HTTPException(status_code=400, detail={"code": exc.code, "message": str(exc)}) from exc
+    return req.public()
+
+
+# ------------------------ SQL Read-Only (WP-3) ---------------------------
+class SqlBody(BaseModel):
+    sql: str = Field(min_length=1, max_length=4000)
+
+
+@app.post("/v1/tools/sql", tags=["chat"])
+def sql_readonly(body: SqlBody, user: CurrentUser = Depends(current_user)) -> dict[str, Any]:
+    """استعلام قراءة فقط على عروض معتمدة (SELECT فقط، LIMIT إجباري، timeout)."""
+    if STATE.sql_ro is None:
+        raise HTTPException(status_code=503, detail="SQL tool requires PostgreSQL backend")
+    from agents.tools.sql_ro import SqlRejected
+
+    try:
+        result = STATE.sql_ro.run(body.sql)
+    except SqlRejected as exc:
+        # 400 مع السبب — بلا تفاصيل بنية القاعدة
+        raise HTTPException(status_code=400, detail={"code": exc.code, "message": str(exc)}) from exc
+    return {"columns": result.columns, "rows": [list(r) for r in result.rows],
+            "truncated": result.truncated, "elapsed_ms": result.elapsed_ms}
+
+
+# --------------------------- التصدير (WP-3) ------------------------------
+class ExportBody(BaseModel):
+    format: str = Field(pattern="^(xlsx|pdf)$")
+    title: str = "تقرير موثّق"
+    answer: str = ""
+    columns: list[str] = Field(default_factory=list)
+    rows: list[list[Any]] = Field(default_factory=list)
+    sources: list[dict[str, Any]] = Field(default_factory=list)
+    cost_egp: float = 0.0
+
+
+@app.post("/v1/export", tags=["export"])
+def export_report(body: ExportBody, user: CurrentUser = Depends(current_user)):
+    """يُعيد ملفاً حقيقياً (xlsx/pdf) مع ختم سجل التدقيق في رأس الاستجابة."""
+    from agents.exporters import ExportBundle, export
+
+    rows = STATE.ledger.to_rows(1)
+    seq = rows[0].get("seq") if rows else None
+    digest = rows[0].get("entry_hash") if rows else None
+    bundle = ExportBundle(title=body.title, tenant_id=user.tenant_id,
+                          generated_by=user.user_id or "unknown", answer=body.answer,
+                          columns=body.columns, rows=body.rows, sources=body.sources,
+                          audit_seq=seq, audit_hash=digest, cost_egp=body.cost_egp)
+    data, mime, filename = export(bundle, body.format, audit=STATE.ledger)
+    from urllib.parse import quote
+    return Response(content=data, media_type=mime, headers={
+        "Content-Disposition": f"attachment; filename*=UTF-8''{quote(filename)}",
+        "X-Audit-Seq": str(seq or ""),
+        "X-Audit-Hash": (digest or "")[:32],
+    })
+
+
 # ------------------------------- Audit -----------------------------------
 @app.get("/v1/audit/entries", tags=["audit"])
 def audit_entries(limit: int = 100, user: CurrentUser = Depends(current_user)) -> list[dict[str, Any]]:
     if not {"auditor", "tenant_admin"} & set(user.roles):
         raise HTTPException(status_code=403, detail="auditor role required")
-    return STATE.ledger.to_rows()[-min(limit, 1000):]
+    # to_rows() مرتّب تنازلياً (seq DESC): نأخذ الأحدث، لا ذيل القائمة
+    return STATE.ledger.to_rows()[:min(limit, 1000)]
 
 
 @app.get("/v1/audit/verify", tags=["audit"])

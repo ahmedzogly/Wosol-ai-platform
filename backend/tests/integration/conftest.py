@@ -47,24 +47,42 @@ def dsn() -> str:
 
 @pytest.fixture(scope="session", autouse=True)
 def fresh_database(dsn):
-    """ينشئ قاعدة اختبار نظيفة من العقد كل جلسة (schema + seed)."""
+    """يهيّئ قاعدة الاختبار **بلا حذفها** (الحذف كان يقتل اتصالات التطبيق).
+
+    الخطوات: تأكيد وجود المخطط (إن غاب)، تطبيق الترحيلات، ثم تفريغ البيانات
+    مع تعطيل مؤقت لمُشغّل "المنع من الحذف" على audit_log (بيانات اختبار فقط).
+    """
     if not PG_AVAILABLE:
         yield
         return
-    admin = dsn.rsplit("/", 1)[0] + "/postgres"
-    dbname = dsn.rsplit("/", 1)[1]
+
+    import psycopg
+    from psycopg.rows import dict_row
+
     bin_ = _psql_bin()
-    subprocess.run([f"{bin_}/psql", admin, "-q", "-c", f'DROP DATABASE IF EXISTS "{dbname}" WITH (FORCE)'],
-                   check=True, capture_output=True)
-    subprocess.run([f"{bin_}/psql", admin, "-q", "-c", f'CREATE DATABASE "{dbname}"'],
-                   check=True, capture_output=True)
-    subprocess.run([f"{bin_}/psql", dsn, "-q", "-v", "ON_ERROR_STOP=1",
-                    "-f", str(ROOT / "contracts" / "db_schema.sql")], check=True, capture_output=True)
-    # ترحيلات غير كاسرة فوق العقد المجمّد (مثل documents.external_id)
-    migrations = sorted((ROOT / "infra" / "migrations").glob("*.sql"))
-    for mig in migrations:
-        subprocess.run([f"{bin_}/psql", dsn, "-q", "-v", "ON_ERROR_STOP=1", "-f", str(mig)],
-                       check=True, capture_output=True)
+    with psycopg.connect(dsn, row_factory=dict_row, autocommit=True) as conn, conn.cursor() as cur:
+        cur.execute("SELECT 1 FROM pg_type WHERE typname = 'sovereignty_tier'")
+        if cur.fetchone() is None:
+            conn.close()
+            subprocess.run([f"{bin_}/psql", dsn, "-q", "-v", "ON_ERROR_STOP=1",
+                            "-f", str(ROOT / "contracts" / "db_schema.sql")],
+                           check=True, capture_output=True)
+            conn = psycopg.connect(dsn, row_factory=dict_row, autocommit=True)
+            cur = conn.cursor()
+        for mig in sorted((ROOT / "infra" / "migrations").glob("*.sql")):
+            conn.close()
+            subprocess.run([f"{bin_}/psql", dsn, "-q", "-v", "ON_ERROR_STOP=1", "-f", str(mig)],
+                           check=True, capture_output=True)
+            conn = psycopg.connect(dsn, row_factory=dict_row, autocommit=True)
+            cur = conn.cursor()
+
+        cur.execute("""SELECT tablename FROM pg_tables
+                       WHERE schemaname = 'public' ORDER BY tablename""")
+        tables = [r["tablename"] for r in cur.fetchall()]
+        cur.execute("ALTER TABLE audit_log DISABLE TRIGGER USER")
+        for t in tables:
+            cur.execute(f'TRUNCATE TABLE "{t}" RESTART IDENTITY CASCADE')
+        cur.execute("ALTER TABLE audit_log ENABLE TRIGGER USER")
     yield
     # لا نحذف القاعدة بعد الجلسة: التقرير قد يحتاج قراءتها
 

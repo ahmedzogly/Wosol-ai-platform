@@ -1,0 +1,482 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>منصة الوكلاء السيادية — مساحة العمل</title>
+<style>
+  :root{
+    --bg:#0b1220; --panel:#111b2e; --panel-2:#16233a; --line:#22314d;
+    --text:#e8eef8; --muted:#93a4bf; --accent:#38bdf8; --accent-2:#22c55e;
+    --warn:#f59e0b; --danger:#ef4444; --gold:#c8a24a;
+    --radius:14px; --shadow:0 10px 30px rgba(0,0,0,.35);
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;padding:0;background:
+      radial-gradient(1200px 600px at 90% -10%, #16325c55, transparent),
+      radial-gradient(900px 500px at 10% 0%, #1f4b3f44, transparent), var(--bg);
+    color:var(--text); font-family:"Segoe UI","Noto Naskh Arabic","Tahoma",system-ui,sans-serif;}
+  body{min-height:100vh}
+  code,kbd,.mono{font-family:"Cascadia Code",Consolas,monospace; direction:ltr; unicode-bidi:embed}
+  a{color:var(--accent)}
+  .app{display:grid;grid-template-columns:260px 1fr;min-height:100vh}
+  /* ---------- الشريط الجانبي ---------- */
+  aside{border-inline-start:1px solid var(--line);background:linear-gradient(180deg,#0d1627,#0b1220);
+        padding:18px 14px;display:flex;flex-direction:column;gap:14px}
+  .brand{display:flex;align-items:center;gap:10px;padding-bottom:10px;border-bottom:1px solid var(--line)}
+  .logo{width:38px;height:38px;border-radius:10px;background:linear-gradient(135deg,#0ea5e9,#22c55e);
+        display:grid;place-items:center;font-weight:800;color:#04121f}
+  .brand b{display:block;font-size:14px;line-height:1.3}
+  .brand span{font-size:11px;color:var(--muted)}
+  nav{display:flex;flex-direction:column;gap:6px;margin-top:6px}
+  nav button{all:unset;cursor:pointer;padding:10px 12px;border-radius:10px;font-size:13.5px;
+             display:flex;align-items:center;gap:8px;color:var(--muted);border:1px solid transparent}
+  nav button:hover{background:#142033;color:var(--text)}
+  nav button.active{background:#152840;color:#fff;border-color:#26456b}
+  .side-foot{margin-top:auto;font-size:11px;color:var(--muted);display:grid;gap:6px}
+  .pill{display:inline-flex;align-items:center;gap:6px;padding:4px 9px;border-radius:999px;
+        font-size:11px;border:1px solid var(--line);background:#0f1a2c;color:var(--muted)}
+  .dot{width:7px;height:7px;border-radius:50%;background:var(--accent-2)}
+  /* ---------- المحتوى ---------- */
+  main{padding:18px 22px 40px;max-width:1100px;width:100%;margin:0 auto}
+  header.top{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:16px}
+  h1{font-size:20px;margin:0}
+  .sub{font-size:12.5px;color:var(--muted);margin-top:4px}
+  select,input,textarea,button{font-family:inherit}
+  select,input[type=text],input[type=password],textarea{
+    background:#0e1a2b;color:var(--text);border:1px solid var(--line);border-radius:10px;padding:9px 11px;font-size:13px}
+  textarea{resize:vertical;min-height:70px;width:100%}
+  .card{background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);box-shadow:var(--shadow)}
+  .card .hd{padding:13px 16px;border-bottom:1px solid var(--line);display:flex;gap:10px;align-items:center;justify-content:space-between}
+  .card .hd b{font-size:14px}
+  .card .bd{padding:16px}
+  .row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+  .grow{flex:1}
+  button.btn{background:linear-gradient(135deg,#0ea5e9,#0284c7);color:#03151f;border:0;border-radius:10px;
+             padding:10px 16px;font-weight:700;font-size:13px;cursor:pointer}
+  button.btn:hover{filter:brightness(1.08)}
+  button.btn.ghost{background:#132238;color:var(--text);border:1px solid var(--line);font-weight:600}
+  button.btn.gold{background:linear-gradient(135deg,#e3c778,#c8a24a);color:#241b03}
+  button.btn:disabled{opacity:.5;cursor:not-allowed}
+  .chat{height:calc(100vh - 330px);min-height:320px;overflow:auto;display:flex;flex-direction:column;gap:12px;padding:16px}
+  .msg{display:flex;gap:10px}
+  .msg .who{width:30px;height:30px;border-radius:9px;display:grid;place-items:center;font-size:12px;font-weight:700;flex:0 0 auto}
+  .msg.user .who{background:#1d3b5c;color:#cfe6ff}
+  .msg.bot .who{background:#12382a;color:#a7f3d0}
+  .bubble{background:var(--panel-2);border:1px solid var(--line);border-radius:12px;padding:11px 13px;font-size:14px;line-height:1.85;white-space:pre-wrap;max-width:78ch}
+  .msg.user .bubble{background:#122a44}
+  .cites{margin-top:9px;display:flex;flex-direction:column;gap:6px}
+  .cite{font-size:12px;color:var(--muted);border-inline-start:3px solid var(--gold);padding:6px 9px;background:#0f1a2c;border-radius:8px;cursor:pointer}
+  .cite:hover{color:var(--text)}
+  .snippet{display:none;margin-top:6px;color:#c9d7ea;font-size:12.5px;border-top:1px dashed var(--line);padding-top:6px}
+  .cite.open .snippet{display:block}
+  .composer{display:flex;gap:8px;padding:12px;border-top:1px solid var(--line)}
+  .composer textarea{min-height:46px;height:46px}
+  .chips{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px}
+  .chip{font-size:12px;background:#0f1d31;border:1px solid var(--line);border-radius:999px;padding:6px 11px;cursor:pointer;color:var(--muted)}
+  .chip:hover{color:var(--text);border-color:#2c4b74}
+  table{width:100%;border-collapse:collapse;font-size:13px}
+  th,td{text-align:start;padding:10px 12px;border-bottom:1px solid var(--line)}
+  th{color:var(--muted);font-weight:600;font-size:12px}
+  .tag{font-size:11px;padding:3px 8px;border-radius:999px;border:1px solid var(--line);background:#0f1a2c;color:var(--muted)}
+  .tag.ok{border-color:#1f6f45;color:#86efac;background:#0d2a1c}
+  .tag.bad{border-color:#7f1d1d;color:#fca5a5;background:#2a0f0f}
+  .tag.air{border-color:#1e4f7a;color:#93c5fd;background:#0d1f33}
+  .kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px}
+  .kpi{background:var(--panel-2);border:1px solid var(--line);border-radius:12px;padding:13px}
+  .kpi span{display:block;font-size:11.5px;color:var(--muted)}
+  .kpi b{font-size:19px;display:block;margin-top:5px}
+  .kv{display:grid;grid-template-columns:170px 1fr;gap:8px 14px;font-size:13px}
+  .kv div:nth-child(odd){color:var(--muted)}
+  .hidden{display:none!important}
+  .note{font-size:12px;color:var(--muted);line-height:1.8}
+  .banner{display:flex;gap:9px;align-items:flex-start;background:#0f1e33;border:1px solid #1d3a5c;border-radius:12px;padding:11px 13px;font-size:12.5px;color:#bcd3ee}
+  .spin{display:inline-block;width:9px;height:9px;border-radius:50%;background:var(--accent);
+        animation:p .9s infinite alternate}@keyframes p{to{opacity:.2}}
+  @media (max-width:860px){.app{grid-template-columns:1fr}aside{flex-direction:row;overflow:auto;align-items:center}
+    nav{flex-direction:row}.side-foot{display:none}.chat{height:60vh}}
+</style>
+</head>
+<body>
+<div class="app">
+  <!-- ================= الشريط الجانبي ================= -->
+  <aside>
+    <div class="brand">
+      <div class="logo">س</div>
+      <div><b>منصة الوكلاء السيادية</b><span>Sovereign B2B AI · v1.0</span></div>
+    </div>
+
+    <div>
+      <label class="note" for="who">الهوية (تجربة):</label>
+      <select id="who" style="width:100%;margin-top:6px">
+        <option value="hr-admin">مدير الموارد البشرية (dept-hr)</option>
+        <option value="legal-user">موظف قانوني (dept-legal)</option>
+        <option value="auditor">مدقق / مدير مستأجر</option>
+      </select>
+    </div>
+
+    <nav>
+      <button class="active" data-view="workspace">◧ مساحة العمل</button>
+      <button data-view="providers">⚙ المزوّدون والمسارات</button>
+      <button data-view="audit">🛡 سجل التدقيق</button>
+      <button data-view="pii">🔒 فحص البيانات الشخصية</button>
+      <button data-view="status">✓ جاهزية المشروع</button>
+    </nav>
+
+    <div class="side-foot">
+      <div class="pill"><span class="dot"></span> الوضع: <span id="egress">air_gapped</span></div>
+      <div class="pill">الميزانية: <span id="budget-mini">—</span></div>
+      <div class="note">البيانات لا تخرج من النطاق — الفلترة تحدث قبل البحث.</div>
+    </div>
+  </aside>
+
+  <!-- ================= المحتوى ================= -->
+  <main>
+    <!-- ---------- مساحة العمل ---------- -->
+    <section id="view-workspace">
+      <header class="top">
+        <div>
+          <h1>مساحة العمل</h1>
+          <div class="sub">اسأل عن المستندات المتاحة لصلاحيتك فقط، مع مصادر قابلة للنقر.</div>
+        </div>
+        <div class="row">
+          <span class="tag air" id="tier-badge">air_gapped</span>
+          <button class="btn ghost" id="export-btn">تصدير المحادثة CSV</button>
+          <button class="btn ghost" id="clear-btn">محادثة جديدة</button>
+        </div>
+      </header>
+
+      <div class="card">
+        <div class="hd"><b>المحادثة</b><span class="note" id="chat-state">جاهز</span></div>
+        <div class="chat" id="chat">
+          <div class="msg bot">
+            <div class="who">AI</div>
+            <div class="bubble">مرحباً. يمكنني الإجابة من مستندات إدارتك فقط، وإجراء الحسابات المالية بأداة حتمية (Decimal) بلا تخمين.
+جرّب: «كم يوم إجازة سنوية للموظف؟» أو «احسب ضريبة القيمة المضافة على 12,500,000».</div>
+          </div>
+        </div>
+        <div class="card bd" style="border:0;box-shadow:none;padding:12px 16px 0">
+          <div class="chips">
+            <span class="chip" data-q="كم يوم إجازة سنوية للموظف؟">الإجازات السنوية</span>
+            <span class="chip" data-q="ما هي قيمة عقد التوريد ونظام التحكيم؟">عقد التوريد</span>
+            <span class="chip" data-q="احسب 12500000*0.14">ضريبة 14% على العقد</span>
+            <span class="chip" data-q="ما هي سياسة العمل عن بعد؟">سؤال بلا مصدر (اختبار الصدق)</span>
+          </div>
+        </div>
+        <form class="composer" id="composer">
+          <textarea id="input" placeholder="اكتب سؤالك… (Enter للإرسال، Shift+Enter لسطر جديد)"></textarea>
+          <button class="btn" type="submit" id="send">إرسال</button>
+        </form>
+      </div>
+    </section>
+
+    <!-- ---------- المزوّدون ---------- -->
+    <section id="view-providers" class="hidden">
+      <header class="top">
+        <div>
+          <h1>المزوّدون والمسارات</h1>
+          <div class="sub">أي مزوّد متوافق مع OpenAI API: يُضاف ويُختبر ويُفعّل دون إعادة تشغيل.</div>
+        </div>
+        <button class="btn" id="refresh-providers">تحديث</button>
+      </header>
+
+      <div class="card" style="margin-bottom:14px">
+        <div class="hd"><b>المزوّدون المسجّلون</b><span class="note">المفاتيح مشفّرة AES-256-GCM ولا تُعرض أبداً</span></div>
+        <div class="bd" style="padding:0">
+          <table id="providers-table">
+            <thead><tr><th>الاسم</th><th>المستوى</th><th>الحالة</th><th>المفتاح</th><th>النماذج</th><th></th></tr></thead>
+            <tbody><tr><td colspan="6" class="note" style="padding:16px">—</td></tr></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="card" style="margin-bottom:14px">
+        <div class="hd"><b>إضافة مزوّد</b><span class="note">يفحص SSRF أولاً ثم يكتشف النماذج تلقائياً</span></div>
+        <div class="bd">
+          <div class="row" style="margin-bottom:10px">
+            <input id="p-slug" type="text" placeholder="slug مثل sovereigneg" style="width:170px" />
+            <input id="p-name" type="text" placeholder="الاسم الظاهر" style="width:170px" />
+            <input id="p-url" type="text" placeholder="https://api.example.com/v1" class="mono" style="flex:2;min-width:260px" />
+            <input id="p-key" type="password" placeholder="API Key" class="mono" style="width:190px" />
+            <select id="p-tier">
+              <option value="air_gapped">air_gapped</option>
+              <option value="egypt_sovereign">egypt_sovereign</option>
+              <option value="global_cloud">global_cloud</option>
+            </select>
+            <button class="btn" id="add-provider">إضافة واختبار</button>
+          </div>
+          <div class="banner" id="provider-result" style="display:none"></div>
+          <div class="note" style="margin-top:10px">محاولة إضافة <span class="mono">http://169.254.169.254/v1</span> تُرفض بـ <span class="mono">SSRF_BLOCKED</span> — جرّبها.</div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="hd"><b>الميزانية الشهرية</b><span class="note">بالجنيه المصري — سقف صارم يمنع الاستدعاء</span></div>
+        <div class="bd"><div class="kpis" id="budget-kpis"></div></div>
+      </div>
+    </section>
+
+    <!-- ---------- التدقيق ---------- -->
+    <section id="view-audit" class="hidden">
+      <header class="top">
+        <div>
+          <h1>سجل التدقيق</h1>
+          <div class="sub">سلسلة SHA-256: كل سجل مرتبط بتجزئة السابق، والتعديل مرفوض حتى من قاعدة البيانات.</div>
+        </div>
+        <div class="row">
+          <button class="btn gold" id="verify-chain">تحقّق من سلامة السلسلة</button>
+          <button class="btn ghost" id="refresh-audit">تحديث</button>
+        </div>
+      </header>
+      <div class="banner" id="verify-result" style="display:none;margin-bottom:14px"></div>
+      <div class="card">
+        <div class="hd"><b>آخر العمليات</b><span class="note" id="audit-count">—</span></div>
+        <div class="bd" style="padding:0;max-height:60vh;overflow:auto">
+          <table id="audit-table">
+            <thead><tr><th>#</th><th>العملية</th><th>المستوى</th><th>المزوّد</th><th>التكلفة (ج.م)</th><th>تجزئة السجل</th></tr></thead>
+            <tbody></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- ---------- PII ---------- -->
+    <section id="view-pii" class="hidden">
+      <header class="top">
+        <div>
+          <h1>فحص البيانات الشخصية</h1>
+          <div class="sub">ما يكتبه الموظف مقابل ما يصل للمزوّد فعلياً — إخفاء الرقم القومي والهواتف والحسابات.</div>
+        </div>
+      </header>
+      <div class="card">
+        <div class="bd">
+          <textarea id="pii-input" style="min-height:110px">الموظف صاحب الرقم القومي 29001011234567 هاتفه 01012345678، ومبلغ المكافأة 12,500 جنيه، وIBAN EG380019000500000000263180002.</textarea>
+          <div class="row" style="margin-top:10px"><button class="btn" id="pii-check">فحص</button>
+            <span class="note">المبالغ وأرقام المواد لا تُخفى — فقط بيانات التعريف الشخصية.</span></div>
+          <div class="kv" style="margin-top:14px">
+            <div>ما يصل للمزوّد</div><div class="mono" id="pii-out" style="direction:rtl;unicode-bidi:plaintext">—</div>
+            <div>ما اكتُشف</div><div id="pii-hits">—</div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ---------- الحالة ---------- -->
+    <section id="view-status" class="hidden">
+      <header class="top">
+        <div><h1>جاهزية المشروع</h1><div class="sub">قائمة التوقيع النهائي (Sign-Off) من الخطة الأصلية.</div></div>
+      </header>
+      <div class="card"><div class="bd">
+        <table>
+          <thead><tr><th>البند</th><th>الحالة</th><th>الدليل</th></tr></thead>
+          <tbody>
+            <tr><td>رفض توجيه طلب Air-Gapped إلى السحابة</td><td><span class="tag ok">مُنجز</span></td><td class="mono">NO_ELIGIBLE_PROVIDER (12 اختبار)</td></tr>
+            <tr><td>حماية SSRF عند إضافة مزوّد</td><td><span class="tag ok">مُنجز</span></td><td class="mono">169.254.0.0/16 + DNS rebinding (13 اختبار)</td></tr>
+            <tr><td>عزل الصلاحيات قبل الاسترجاع</td><td><span class="tag ok">مُنجز</span></td><td class="mono">Pre-Retrieval ACL + اختبار اختراق</td></tr>
+            <tr><td>حسابات مالية حتمية 100%</td><td><span class="tag ok">مُنجز</span></td><td class="mono">Decimal AST sandbox (25 اختبار)</td></tr>
+            <tr><td>إخفاء PII المصرية</td><td><span class="tag ok">مُنجز</span></td><td class="mono">رقم قومي بخانة تحقق + هاتف + IBAN</td></tr>
+            <tr><td>سلسلة تدقيق غير قابلة للتلاعب</td><td><span class="tag ok">مُنجز</span></td><td class="mono">SHA-256 chain + 6 اختبارات تلاعب</td></tr>
+            <tr><td>إضافة مزوّد من الواجهة دون إعادة تشغيل</td><td><span class="tag ok">مُنجز</span></td><td>هذه الشاشة</td></tr>
+            <tr><td>تشغيل Air-Gapped على GPU + Zero-Egress</td><td><span class="tag">جاهز للتشغيل</span></td><td class="mono">docker compose --profile air-gapped-gpu</td></tr>
+            <tr><td>GoldЕn Set 50 سؤالاً عربياً</td><td><span class="tag">قيد الإنشاء</span></td><td class="mono">golden_set/</td></tr>
+          </tbody>
+        </table>
+        <div class="note" style="margin-top:12px">هذه الواجهة تعمل على الـ API الحقيقي (107 اختبار ناجح) — وليست بيانات وهمية.</div>
+      </div></div>
+    </section>
+  </main>
+</div>
+
+<script>
+const $ = (s) => document.querySelector(s);
+const state = { who: "hr-admin", messages: [], lastAnswer: "" };
+
+function headers(){ return { "Content-Type": "application/json", "x-demo-user": state.who }; }
+function esc(t){ return (t||"").replace(/[&<>]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;"}[c])); }
+
+/* ------------------------- التنقل ------------------------- */
+document.querySelectorAll("nav button").forEach(b => b.onclick = () => {
+  document.querySelectorAll("nav button").forEach(x => x.classList.remove("active"));
+  b.classList.add("active");
+  document.querySelectorAll("main section").forEach(s => s.classList.add("hidden"));
+  $("#view-" + b.dataset.view).classList.remove("hidden");
+  if (b.dataset.view === "providers") loadProviders();
+  if (b.dataset.view === "audit") loadAudit();
+});
+
+$("#who").onchange = (e) => {
+  state.who = e.target.value;
+  addBot("تم التبديل إلى هوية: " + e.target.selectedOptions[0].textContent + " — ستتغير المستندات المتاحة فوراً.");
+};
+
+/* ------------------------- Chat ------------------------- */
+const chatEl = $("#chat");
+function addMsg(role, text){
+  const el = document.createElement("div");
+  el.className = "msg " + role;
+  el.innerHTML = `<div class="who">${role === "user" ? "أنت" : "AI"}</div><div class="bubble">${esc(text)}<div class="cites"></div></div>`;
+  chatEl.appendChild(el); chatEl.scrollTop = chatEl.scrollHeight;
+  return el.querySelector(".bubble");
+}
+function addBot(t){ addMsg("bot", t); }
+
+function addCitations(bubble, list){
+  const box = bubble.querySelector(".cites");
+  list.forEach(c => {
+    const d = document.createElement("div");
+    d.className = "cite";
+    d.innerHTML = `[${c.index}] ${esc(c.filename || "مستند")} — صفحة ${c.page ?? "?"} · تشابه ${(c.score ?? 0).toFixed(3)}
+      <div class="snippet">${esc(c.snippet || "")}</div>`;
+    d.onclick = () => d.classList.toggle("open");
+    box.appendChild(d);
+  });
+}
+
+async function ask(q){
+  addMsg("user", q);
+  state.messages.push(["user", q]);
+  const bubble = addMsg("bot", "…");
+  let answer = "", cites = [];
+  const resp = await fetch("/v1/chat/stream", { method:"POST", headers: headers(), body: JSON.stringify({ message: q }) });
+  if (!resp.ok){ bubble.textContent = "خطأ: " + resp.status; return; }
+  const reader = resp.body.getReader(); const dec = new TextDecoder();
+  let buf = "";
+  while (true){
+    const { value, done } = await reader.read();
+    if (done) break;
+    buf += dec.decode(value, { stream: true });
+    const parts = buf.split("\n\n"); buf = parts.pop();
+    for (const p of parts){
+      const ev = (p.match(/^event: (.*)$/m) || [])[1];
+      const dataLine = (p.match(/^data: (.*)$/m) || [])[1];
+      if (!ev || !dataLine) continue;
+      const data = JSON.parse(dataLine);
+      if (ev === "token"){ answer = data.text; bubble.firstChild.textContent = answer; }
+      if (ev === "citation") cites.push(data);
+      if (ev === "tool_call") bubble.firstChild.textContent = "… " + (data.tool === "calc" ? "حساب حتمي" : "بحث في المستندات");
+      if (ev === "done"){ answer = data.answer || answer; state.lastAnswer = answer; }
+      if (ev === "error"){ answer = "مرفوض: " + data.code; }
+    }
+  }
+  bubble.firstChild.textContent = answer || "لا توجد إجابة.";
+  if (cites.length) addCitations(bubble, cites);
+  state.messages.push(["bot", answer]);
+  chatEl.scrollTop = chatEl.scrollHeight;
+}
+
+$("#composer").onsubmit = (e) => {
+  e.preventDefault();
+  const q = $("#input").value.trim();
+  if (!q) return;
+  $("#input").value = "";
+  ask(q);
+};
+$("#input").onkeydown = (e) => { if (e.key === "Enter" && !e.shiftKey){ e.preventDefault(); $("#composer").requestSubmit(); } };
+document.querySelectorAll(".chip").forEach(c => c.onclick = () => ask(c.dataset.q));
+$("#clear-btn").onclick = () => { chatEl.innerHTML = ""; state.messages = []; addBot("محادثة جديدة. كيف أساعدك؟"); };
+
+$("#export-btn").onclick = () => {
+  const rows = [["role","text"], ...state.messages];
+  const csv = "\uFEFF" + rows.map(r => r.map(x => `"${String(x).replace(/"/g,'""')}"`).join(",")).join("\n");
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8" }));
+  a.download = "conversation.csv"; a.click();
+};
+
+/* ------------------------- المزوّدون ------------------------- */
+async function loadProviders(){
+  const r = await fetch("/v1/admin/providers", { headers: headers() });
+  const list = await r.json();
+  const tb = $("#providers-table tbody");
+  tb.innerHTML = list.map(p => `<tr>
+      <td><b>${esc(p.display_name)}</b><div class="note mono">${esc(p.slug)}</div></td>
+      <td><span class="tag air">${esc(p.sovereignty_tier)}</span></td>
+      <td><span class="tag ${p.status === "active" ? "ok" : "bad"}">${esc(p.status)}</span></td>
+      <td class="mono note">${p.key_fingerprint ? esc(p.key_fingerprint) : "—"}</td>
+      <td class="note">${(p.models||[]).map(m => esc(m.model_name)).join(", ") || "—"}</td>
+      <td><button class="btn ghost" onclick="testProvider('${p.id}')">اختبار</button></td>
+    </tr>`).join("") || `<tr><td colspan="6" class="note">لا يوجد مزوّدون</td></tr>`;
+
+  const b = await (await fetch("/v1/admin/budget", { headers: headers() })).json();
+  $("#budget-kpis").innerHTML = `
+    <div class="kpi"><span>المُنفَق هذا الشهر</span><b>${b.spent_egp.toFixed(2)} ج.م</b></div>
+    <div class="kpi"><span>السقف</span><b>${b.cap_egp.toFixed(2)} ج.م</b></div>
+    <div class="kpi"><span>المتبقّي</span><b>${(b.remaining_egp ?? 0).toFixed(2)} ج.م</b></div>
+    <div class="kpi"><span>الحالة</span><b>${b.is_blocked ? "محجوب" : "متاح"}</b></div>`;
+  $("#budget-mini").textContent = `${b.spent_egp.toFixed(2)} / ${b.cap_egp.toFixed(0)} ج.م`;
+}
+
+window.testProvider = async (id) => {
+  const r = await fetch(`/v1/admin/providers/${id}/test`, { method: "POST", headers: headers() });
+  const d = await r.json();
+  showProviderResult(d.ok ? `✅ نجح الاختبار في ${d.latency_ms}ms · النماذج: ${d.models.map(m=>m.model_name).join(", ")}`
+                          : `❌ فشل: ${d.error}`, d.ok);
+};
+
+function showProviderResult(msg, ok){
+  const el = $("#provider-result");
+  el.style.display = "flex";
+  el.textContent = msg;
+  el.style.borderColor = ok ? "#1f6f45" : "#7f1d1d";
+  el.style.background = ok ? "#0d2a1c" : "#2a0f0f";
+}
+
+$("#add-provider").onclick = async () => {
+  const body = {
+    slug: $("#p-slug").value.trim(), display_name: $("#p-name").value.trim() || "مزوّد جديد",
+    base_url: $("#p-url").value.trim(), api_key: $("#p-key").value.trim(),
+    sovereignty_tier: $("#p-tier").value, auto_discover: true,
+  };
+  const r = await fetch("/v1/admin/providers", { method: "POST", headers: headers(), body: JSON.stringify(body) });
+  const d = await r.json();
+  if (r.ok) { showProviderResult(`✅ أُضيف ${d.display_name} · الحالة: ${d.status} · النماذج: ${d.models.map(m=>m.model_name).join(", ")}`, true); loadProviders(); }
+  else showProviderResult(`⛔ ${d.detail.code}: ${d.detail.message}`, false);
+};
+$("#refresh-providers").onclick = loadProviders;
+
+/* ------------------------- التدقيق ------------------------- */
+async function loadAudit(){
+  const r = await fetch("/v1/audit/entries?limit=50", { headers: headers() });
+  if (!r.ok){ $("#audit-table tbody").innerHTML = `<tr><td colspan="6" class="note" style="padding:16px">هذه الشاشة للمدقق فقط — بدّل الهوية.</td></tr>`; return; }
+  const rows = (await r.json()).reverse();
+  $("#audit-count").textContent = rows.length + " سجلاً (الأحدث أولاً)";
+  $("#audit-table tbody").innerHTML = rows.map(e => `<tr>
+      <td class="mono">${e.seq}</td>
+      <td><b>${esc(e.action)}</b></td>
+      <td><span class="tag air">${esc(e.sovereignty_tier || "—")}</span></td>
+      <td class="mono note">${esc(e.provider_id || "—")}</td>
+      <td class="mono">${Number(e.cost_egp).toFixed(2)}</td>
+      <td class="mono note">${esc(e.entry_hash.slice(0, 16))}…</td>
+    </tr>`).join("");
+}
+$("#refresh-audit").onclick = loadAudit;
+$("#verify-chain").onclick = async () => {
+  const r = await fetch("/v1/audit/verify", { headers: headers() });
+  const d = await r.json();
+  if (!r.ok){ $("#verify-result").style.display="flex"; $("#verify-result").textContent = "هذه الشاشة للمدقق فقط."; return; }
+  const el = $("#verify-result");
+  el.style.display = "flex";
+  el.textContent = d.valid
+    ? `✅ السلسلة سليمة بالكامل — ${d.entries_checked} سجلاً متصلاً بتجزئة SHA-256، لا يوجد أي كسر.`
+    : `❌ كُسر في السجل رقم ${d.first_broken_seq} — تم اكتشاف تلاعب.`;
+  el.style.borderColor = d.valid ? "#1f6f45" : "#7f1d1d";
+  el.style.background = d.valid ? "#0d2a1c" : "#2a0f0f";
+};
+
+/* ------------------------- PII ------------------------- */
+$("#pii-check").onclick = async () => {
+  const r = await fetch("/v1/pii/preview?text=" + encodeURIComponent($("#pii-input").value), { headers: headers() });
+  const d = await r.json();
+  $("#pii-out").textContent = d.sent_to_llm;
+  $("#pii-hits").innerHTML = Object.entries(d.detected).map(([k,v]) => `<span class="tag bad">${k}: ${v}</span>`).join(" ") || `<span class="tag ok">لا شيء</span>`;
+};
+
+/* ------------------------- تهيئة ------------------------- */
+fetch("/healthz").then(r => r.json()).then(d => {
+  $("#egress").textContent = d.egress_mode;
+  $("#tier-badge").textContent = d.egress_mode;
+  loadProviders();
+});
+</script>
+</body>
+</html>

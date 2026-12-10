@@ -324,9 +324,15 @@ class SovereignAgent:
         if hits:
             # لا نكتب عدد المصادر كرقم: أي رقم في النص يجب أن يكون مسنداً،
             # والعدد ليس ادعاءً من المستند. مراجع الاستشهاد [n] مستثناة من الفحص.
-            parts.append("أقرب المصادر:")
+            # WP-4: بدل إدراج أسماء الملفات فقط، نعرض **مقتطفاً حرفياً** من كل مصدر
+            # حتى تبقى الإجابة مفيدة بلا نموذج حي، مع الاستشهاد [n] نفسه.
+            parts.append("من المستندات المسترجعة:")
             for i, h in enumerate(hits, start=1):
-                parts.append(f"[{i}] {getattr(h, 'filename', 'مستند')}")
+                snippet = " ".join(str(getattr(h, "snippet", "") or "").split())
+                label = getattr(h, "filename", "مستند")
+                if len(snippet) > 240:
+                    snippet = snippet[:240].rstrip() + "…"
+                parts.append(f"[{i}] {label}: {snippet}" if snippet else f"[{i}] {label}")
             parts.append("لم أُدرج أي رقم غير مستخرج من المصادر أو من الأداة الحتمية.")
         if not parts:
             return "لا توجد معلومات كافية في المستندات المتاحة."

@@ -266,13 +266,16 @@ def _cors_origins() -> list[str]:
     raw = os.getenv("CORS_ORIGINS", "")
     if raw.strip():
         return [o.strip() for o in raw.split(",") if o.strip()]
-    return ["http://localhost:8420", "http://127.0.0.1:8420",
-            "http://localhost:3000", "http://127.0.0.1:3000"]
+    # يشمل منافذ التطوير/المعاينة الفعلية (5173 vite dev، 4173 vite preview)
+    return [f"{scheme}://{host}:{port}"
+            for host in ("localhost", "127.0.0.1")
+            for port in (8420, 4173, 5173, 3000)
+            for scheme in ("http",)]
 
 
 app.add_middleware(
     CORSMiddleware, allow_origins=_cors_origins(), allow_credentials=True,
-    allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
+    allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
     allow_headers=["Authorization", "Content-Type", "X-Demo-User"],
     expose_headers=["X-Audit-Seq", "X-Audit-Hash", "Content-Disposition"],
 )

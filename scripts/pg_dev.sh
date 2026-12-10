@@ -28,7 +28,11 @@ for db in sovereign sovereign_test; do
   "$PG/psql" -h 127.0.0.1 -p $PORT -U postgres -d postgres -tAc \
     "SELECT 1 FROM pg_database WHERE datname='$db'" | grep -q 1 || \
     "$PG/psql" -h 127.0.0.1 -p $PORT -U postgres -d postgres -q -c "CREATE DATABASE $db"
-  "$PG/psql" -h 127.0.0.1 -p $PORT -U postgres -d "$db" -q -v ON_ERROR_STOP=1 -f "$ROOT/contracts/db_schema.sql"
+  # المخطط غير idempotent: لا يُطبَّق إلا على قاعدة فارغة (وإلا فشل "type already exists")
+  if ! "$PG/psql" -h 127.0.0.1 -p $PORT -U postgres -d "$db" -tAc \
+      "SELECT 1 FROM pg_type WHERE typname='sovereignty_tier'" | grep -q 1; then
+    "$PG/psql" -h 127.0.0.1 -p $PORT -U postgres -d "$db" -q -v ON_ERROR_STOP=1 -f "$ROOT/contracts/db_schema.sql"
+  fi
   for mig in "$ROOT"/infra/migrations/*.sql; do
     [ -e "$mig" ] && "$PG/psql" -h 127.0.0.1 -p $PORT -U postgres -d "$db" -q -v ON_ERROR_STOP=1 -f "$mig"
   done

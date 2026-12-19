@@ -27,6 +27,14 @@ SECRET_PATTERNS = [
 ]
 
 
+def _volume_source(volume: str) -> str:
+    return volume.rsplit(":", 2)[0]
+
+
+def _resolve_compose_defaults(value: str) -> str:
+    return re.sub(r"\$\{[^}:]+:-([^}]+)\}", r"\1", value)
+
+
 def main() -> int:
     raw = COMPOSE.read_text(encoding="utf-8")
     data = yaml.safe_load(raw)
@@ -79,16 +87,17 @@ def main() -> int:
     for svc in services.values():
         for vol in svc.get("volumes") or []:
             if isinstance(vol, str) and vol.startswith("./"):
-                host = ROOT / vol.split(":")[0]
+                source = _resolve_compose_defaults(_volume_source(vol))
+                host = ROOT / source
                 if not host.exists():
-                    problems.append(f"مسار غير موجود: {vol.split(':')[0]}")
+                    problems.append(f"مسار غير موجود: {source}")
         build = svc.get("build")
         if isinstance(build, dict) and not (ROOT / build["context"]).is_dir():
             problems.append(f"سياق بناء غير موجود: {build['context']}")
 
     # migrations يجب أن تكون ملفات مباشرة في مجلد init؛ seed التجريبي لا يعمل تلقائياً.
     postgres_volumes = services.get("postgres", {}).get("volumes") or []
-    mounted_sources = {v.split(":", 1)[0] for v in postgres_volumes if isinstance(v, str)}
+    mounted_sources = {_volume_source(v) for v in postgres_volumes if isinstance(v, str)}
     migration_files = (
         "001_documents_external_id.sql",
         "002_chunks_768.sql",

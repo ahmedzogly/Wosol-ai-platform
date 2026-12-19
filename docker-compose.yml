@@ -8,8 +8,8 @@
 #
 # التشغيل:
 #   cp infra/.env.example infra/.env      # واملأ القيم (لا مفاتيح في هذا الملف)
-#   docker compose --profile sovereign-lite up -d
-#   docker compose --profile air-gapped-gpu up -d
+#   docker compose --env-file infra/.env --profile sovereign-lite up -d
+#   docker compose --env-file infra/.env --profile air-gapped-gpu up -d
 #
 # ⚠️ قواعد ثابتة:
 #   • لا أسرار صريحة هنا — كلها ${...} من infra/.env (مُستثنى من git).
@@ -27,6 +27,7 @@ x-healthcheck-defaults: &hc
 x-api-env: &api-env
   APP_ENV: ${APP_ENV:-development}
   DEMO_AUTH_ENABLED: ${DEMO_AUTH_ENABLED:-false}
+  DEPLOYMENT_PROFILE: ${DEPLOYMENT_PROFILE:-${COMPOSE_PROFILES:-sovereign-lite}}
   DEFAULT_TENANT_ID: ${DEFAULT_TENANT_ID:-}
   EGRESS_MODE: ${EGRESS_MODE:-air_gapped}
   DB_DSN: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
@@ -84,9 +85,11 @@ services:
   keycloak:
     image: quay.io/keycloak/keycloak:26.0
     profiles: ["enterprise-full", "air-gapped-gpu"]
-    command: ["start-dev", "--http-enabled=true", "--hostname-strict=false",
-              "--import-realm"]
+    entrypoint: ["/bin/sh", "/opt/keycloak-entrypoint.sh"]
+    command: []
     environment:
+      APP_ENV: ${APP_ENV:-development}
+      KEYCLOAK_REALM_FILE: ${KEYCLOAK_REALM_FILE:-realm-prod.json}
       KC_BOOTSTRAP_ADMIN_USERNAME: ${KC_ADMIN_USER:-admin}
       KC_BOOTSTRAP_ADMIN_PASSWORD: ${KC_ADMIN_PASSWORD:?KC_ADMIN_PASSWORD مطلوب}
       KC_DB: postgres
@@ -95,7 +98,8 @@ services:
       KC_DB_PASSWORD: ${POSTGRES_PASSWORD}
       KC_HEALTH_ENABLED: "true"
     volumes:
-      - ./infra/keycloak:/opt/keycloak/data/import:ro
+      - ./infra/keycloak/${KEYCLOAK_REALM_FILE:-realm-prod.json}:/opt/keycloak/data/import/realm.json:ro
+      - ./scripts/keycloak_entrypoint.sh:/opt/keycloak-entrypoint.sh:ro
     depends_on:
       postgres: { condition: service_healthy }
     healthcheck:

@@ -88,6 +88,7 @@ LANGFUSE_SECRET_KEY=
 
 VLLM_MODEL_DIR=
 VLLM_MODEL_NAME=sovereign-local
+KEYCLOAK_REALM_FILE=realm-dev.json
 ENVFILE
   chmod 600 infra/.env
   ok "أُنشئ infra/.env (صلاحيات 600) — بلا أي سرّ مكتوب في الكود"
@@ -99,7 +100,7 @@ ok "EMBEDDING=$EMBEDDING_MODEL (${EMBEDDING_DIM} بعداً) · EGRESS_MODE=$EGR
 if [ "$WITH_DOCKER" = "1" ]; then
   need docker
   step "2/6 · تشغيل الحاويات (sovereign-lite)"
-  docker compose --profile sovereign-lite up -d --build 2>&1 | tee -a "$LOG" || die "فشل docker compose"
+  docker compose --env-file "$ROOT/infra/.env" --profile sovereign-lite up -d --build 2>&1 | tee -a "$LOG" || die "فشل docker compose"
   ok "الحاويات تعمل"
 else
   # -------------------------------------------------- 2) قاعدة البيانات

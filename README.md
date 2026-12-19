@@ -42,21 +42,34 @@ wosol-ai-platform/
 
 ## 3. التشغيل والحالة
 ```bash
-# 1) تشغيل المنصة محلياً (بلا Docker) — API + واجهة عربية RTL على نفس المنفذ
-cd backend && pip install fastapi uvicorn httpx cryptography pypdf openpyxl
-uvicorn app:app --host 0.0.0.0 --port 8420
+# 1) تشغيل المنصة محلياً (بلا Docker) — API + واجهة عربية RTL
+test -f infra/.env || cp infra/.env.example infra/.env
+chmod 600 infra/.env  # املأ القيم في infra/.env دون استبدال ملف موجود
+(cd backend && pip install -r requirements.txt)
+(
+  cd backend
+  set -a; . ../infra/.env; set +a
+  python3 -m uvicorn app:app --host 0.0.0.0 --port 8420
+)
 #    ← افتح http://localhost:8420  (بدّل الهوية من الشريط الجانبي لرؤية عزل الصلاحيات)
 
 # 2) الاختبارات (107)
-cd backend && python3 -m pytest tests -q
+(cd backend && python3 -m pytest tests -q)
 
 # 3) تقييم Golden Set
-cd backend && python3 ../golden_set/build_golden_set.py
+(cd backend && python3 ../golden_set/build_golden_set.py)
 
-# حزمة الإنتاج (تحتاج Docker + سيرفر GPU للوضع المحلي)
-cp infra/.env.example infra/.env   # ثم املأ الأسرار
-docker compose --profile sovereign-cloud up -d
-docker compose --profile air-gapped-gpu up -d    # يتطلب NVIDIA GPU + أوزان في ./models
+# Docker: infra/.env هو مصدر الإعداد الوحيد لـ Compose
+test -f infra/.env || cp infra/.env.example infra/.env
+chmod 600 infra/.env  # املأ القيم في infra/.env دون استبدال ملف موجود
+docker compose --env-file infra/.env --profile sovereign-lite up -d --build
+
+# enterprise-full في التطوير فقط: عيّن KEYCLOAK_REALM_FILE=realm-dev.json
+# وDEPLOYMENT_PROFILE=enterprise-full في عملية Compose؛ الإنتاج يستخدم realm-prod.json.
+KEYCLOAK_REALM_FILE=realm-dev.json DEPLOYMENT_PROFILE=enterprise-full \\
+  docker compose --env-file infra/.env --profile enterprise-full up -d --build
+# air-gapped-gpu يتطلب NVIDIA GPU وأوزاناً في ./models
+docker compose --env-file infra/.env --profile air-gapped-gpu up -d --build
 ```
 
 ## 4. حالة المراحل

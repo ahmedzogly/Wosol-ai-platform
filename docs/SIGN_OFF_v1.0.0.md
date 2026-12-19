@@ -59,7 +59,7 @@
 ### WP-5 — التتبّع والنشر
 - `observability/tracing.py`: Langfuse **معطّل** ما لم يوجد مفتاحان؛ تنظيف PII والأسرار قبل أي إرسال؛ فشل التتبّع **لا يُسقط** أي طلب (مُختبر).
 - `docker-compose.yml` بثلاثة أوضاع (`sovereign-lite` 4 خدمات / `enterprise-full` 6 / `air-gapped-gpu` 7)، شبكة `internal: true` = صفر خروج، وvLLM بلا منافذ مضيف و`HF_HUB_OFFLINE=1`.
-- `scripts/local_quickstart.sh`: `.env` تفاعلي بصلاحيات 600 ومفاتيح مولَّدة، قاعدة البيانات والترحيلات والبذور، تشغيل الـ API، **فحص `/healthz` و`/v1/admin/providers` وCORS فعلي**، ثم طبع العناوين وأمر `golden-live`.
+- `scripts/local_quickstart.sh`: `infra/.env` تفاعلي بصلاحيات 600 ومفاتيح مولَّدة، قاعدة البيانات والترحيلات والبذور، تشغيل الـ API، **فحص `/healthz` و`/v1/admin/providers` وCORS فعلي**، ثم طبع العناوين وأمر `golden-live`.
 - `docs/LOCAL_RUNBOOK.md` بالعربية: مع/بدون Docker، جدول متغيرات، واستكشاف أعطال.
 
 ### WP-6 — هذا التقرير + الحزمة
@@ -118,7 +118,7 @@
 | vLLM على GPU | **لم يُشغَّل** | GPU 24GB+ + أوزان في `models/` |
 | Keycloak حي (realm + مستخدمون) | الملف جاهز، لم يُقلع | Docker/بيئة بها Keycloak |
 | Langfuse حي | الكود جاهز، معطّل بلا مفاتيح | مفاتيح Langfuse |
-| `docker compose config` الرسمي | لم يُنفَّذ | Docker غير متاح هنا — عوّضناه بمدقّق بنيوي |
+| `docker compose --env-file infra/.env config` الرسمي | لم يُنفَّذ | Docker غير متاح هنا — عوّضناه بمدقّق بنيوي |
 | بناء صور Docker | لم يُنفَّذ | نفس السبب |
 
 **ملاحظة الجودة:** بلا نموذج حي، الإجابة **استخراجية** من المصادر (مقتطفات حرفية مرقّمة)

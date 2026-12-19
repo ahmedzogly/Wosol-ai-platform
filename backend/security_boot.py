@@ -6,7 +6,8 @@ backend/security_boot.py  ·  Agent 01 + Agent 02 (WP-4)
 1) `run_startup_guard()` يُنفَّذ عند بدء التطبيق:
    - APP_ENV=production  +  DEMO_AUTH_ENABLED=true          ⇒ رفض الإقلاع
    - APP_ENV=production  +  مفتاح تشفير افتراضي/ضعيف/غائب  ⇒ رفض الإقلاع
-   - APP_ENV=production  +  DATABASE_DSN يحتوي كلمة سر افتراضية ⇒ رفض
+   - APP_ENV=production  +  كلمة مرور Keycloak/PostgreSQL افتراضية ⇒ رفض
+   - enterprise-full أو production بلا demo + OIDC_ISSUER غائب ⇒ رفض
    القاعدة: بيئة الإنتاج لا تُقلع أبداً بوضع عرض.
 2) `SecretStr` لكل المفاتيح، و`RedactionFilter` يمنع ظهور `sk-...`/`Bearer ...`
    في السجلات أو في رسائل أخطاء التحقق.
@@ -89,6 +90,77 @@ WEAK_KEYS = {
     "test",
 }
 
+WEAK_PASSWORDS = {
+    "",
+    "admin",
+    "admin123",
+    "dev",
+    "demo",
+    "change-me",
+    "change_me",
+    "changeme",
+    "devonly!change123",
+    "development",
+    "example",
+    "password",
+    "postgres",
+    "replace_me",
+    "replace-with-password",
+    "root",
+    "test",
+    "your-password",
+}
+WEAK_PASSWORD_PREFIXES = (
+    "replacewith",
+    "changeme",
+    "changethis",
+    "enterpassword",
+    "setastrong",
+    "setyourpassword",
+    "yourpassword",
+    "yoursecret",
+    "yourstrongpassword",
+)
+
+
+def _normalized_password(value: str) -> str:
+    return re.sub(r"[^a-z0-9]", "", value.casefold())
+
+
+def _is_weak_password(value: str | None) -> bool:
+    if value is None:
+        return False
+    normalized = _normalized_password(value.strip())
+    weak = {_normalized_password(candidate) for candidate in WEAK_PASSWORDS}
+    return (
+        normalized in weak
+        or any(normalized.startswith(prefix) for prefix in WEAK_PASSWORD_PREFIXES)
+    )
+
+
+def _dsn_password(dsn: str) -> str | None:
+    if not dsn:
+        return None
+    if "://" in dsn:
+        try:
+            from urllib.parse import parse_qs, unquote, urlsplit
+
+            parsed = urlsplit(dsn)
+            password = parsed.password
+            if password is None:
+                values = parse_qs(parsed.query).get("password")
+                password = values[0] if values else None
+            return unquote(password) if password is not None else None
+        except ValueError:
+            return None
+    match = re.search(
+        r"(?i)(?:^|\s)password\s*=\s*(?:\"([^\"]*)\"|'([^']*)'|([^\s]+))",
+        dsn,
+    )
+    if not match:
+        return None
+    return next((part for part in match.groups() if part is not None), "")
+
 
 class StartupGuardError(RuntimeError):
     """فشل إقلاع صريح: بيئة إنتاج بإعداد تطوير."""
@@ -121,6 +193,16 @@ def check_environment(env: dict[str, str] | None = None) -> BootReport:
             "(demo identity switcher must be disabled; wire Keycloak OIDC instead)"
         )
 
+    deployment_profiles = {
+        item.strip().lower()
+        for item in re.split(r"[,;\s]+", env.get("DEPLOYMENT_PROFILE") or env.get("APP_PROFILE") or env.get("COMPOSE_PROFILES") or "")
+        if item.strip()
+    }
+    enterprise_full = "enterprise-full" in deployment_profiles
+    oidc_issuer = (env.get("OIDC_ISSUER") or "").strip()
+    if (enterprise_full or (production and not demo_auth)) and not oidc_issuer:
+        problems.append("OIDC_ISSUER is required for enterprise-full or production without demo authentication")
+
     kek = (env.get("PROVIDER_KEY_ENC_KEY") or "").strip()
     if production:
         if kek in WEAK_KEYS:
@@ -136,8 +218,27 @@ def check_environment(env: dict[str, str] | None = None) -> BootReport:
         dsn = env.get("DATABASE_DSN") or env.get("DB_DSN") or ""
         if not dsn:
             problems.append("DATABASE_DSN or DB_DSN is required in production")
-        elif re.search(r"://[^:]+:(postgres|password|changeme|root)@", dsn, re.I):
-            problems.append("DATABASE_DSN or DB_DSN contains a default/weak password")
+        else:
+            dsn_password = _dsn_password(dsn)
+            if dsn_password is not None and _is_weak_password(dsn_password):
+                problems.append("DATABASE_DSN or DB_DSN contains a default/weak password")
+
+        password_variables = (
+            "KC_ADMIN_PASSWORD",
+            "KC_BOOTSTRAP_ADMIN_PASSWORD",
+            "KEYCLOAK_ADMIN_PASSWORD",
+            "KC_DB_PASSWORD",
+            "POSTGRES_PASSWORD",
+        )
+        weak_variables = [
+            name for name in password_variables
+            if name in env and _is_weak_password(env.get(name))
+        ]
+        if weak_variables:
+            problems.append(
+                "Default/weak credentials are forbidden for these Keycloak/PostgreSQL variables: "
+                + ", ".join(weak_variables)
+            )
 
         if (env.get("EGRESS_MODE") or "air_gapped") not in ("air_gapped", "restricted"):
             problems.append("EGRESS_MODE must be air_gapped or restricted in production")

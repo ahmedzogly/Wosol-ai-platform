@@ -15,7 +15,7 @@
   5. يطبع العناوين وأمر بوابة الجودة.
 
 بلا أسئلة:      bash scripts/local_quickstart.sh --yes
-بـ Docker:      docker compose --profile sovereign-lite up -d --build
+بـ Docker:      docker compose --env-file infra/.env --profile sovereign-lite up -d --build
 الدليل الكامل:  docs/LOCAL_RUNBOOK.md
 الاعتماد:       docs/SIGN_OFF_v1.0.0.md
 

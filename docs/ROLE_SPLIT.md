@@ -69,7 +69,7 @@
 - **المهمة الواحدة القابلة للقياس:** تشغيل المنصة بالكامل في وضع `air-gapped-gpu` بأمر واحد.
 - **نطاق الملكية:** `/infra`, `docker-compose.yml`, `nginx/`, `keycloak/`, `scripts/offline_bundle.sh`.
 - **المخرجات:** Compose بملفين شخصيين (`sovereign-cloud` / `air-gapped-gpu`) · Nginx TLS 1.3 + Rate limit لكل مستأجر · Realm جاهز لـ Keycloak بـ `tenant_id`/`department_id`/`roles` في الـ JWT · سكربت تصدير الصور والنماذج.
-- **معايير القبول:** `docker compose --profile air-gapped-gpu up -d` ينجح من صفر · تقرير Zero-Egress (لا DNS خارجي، لا egress rules، صور مُثبّتة بـ digest) · لا أسرار في ملفات Compose (تُقرأ من `.env` / Vault).
+- **معايير القبول:** `docker compose --env-file infra/.env --profile air-gapped-gpu up -d` ينجح من صفر · تقرير Zero-Egress (لا DNS خارجي، لا egress rules، صور مُثبّتة بـ digest) · لا أسرار في ملفات Compose (تُقرأ من `infra/.env` / Vault).
 - **يعتمد على:** لا شيء (يبدأ فوراً بالتوازي مع 02) · **يعطّل:** 03, 04, 05.
 - **الخطر الأعلى:** تسرّب شبكي عبر DNS أو telemetry في صورة أساس — يُعالج بـ `security/zero_egress.py`.
 

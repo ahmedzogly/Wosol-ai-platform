@@ -64,7 +64,7 @@ psql postgresql://postgres@127.0.0.1:55432/sovereign -c "select count(*) from do
 
 ```bash
 cd backend
-set -a; . ../infra/.env; set +a        # يحمّل CORS_ORIGINS والمفاتيح
+set -a; . ../infra/.env; set +a        # infra/.env هو مصدر البيئة الوحيد
 python3 -m uvicorn app:app --host 0.0.0.0 --port 8420
 ```
 
@@ -109,7 +109,8 @@ SOVEREIGNEG_API_KEY=... DATABASE_DSN=postgresql://postgres@127.0.0.1:55432/sover
 ## 3) التشغيل بـ Docker (ثلاثة أوضاع)
 
 ```bash
-cp infra/.env.example infra/.env     # املأ POSTGRES_PASSWORD و PROVIDER_KEY_ENC_KEY
+test -f infra/.env || cp infra/.env.example infra/.env
+chmod 600 infra/.env     # املأ القيم دون استبدال ملف موجود
 python3 scripts/validate_compose.py  # تدقيق بنية الملف قبل التشغيل
 ```
 
@@ -120,9 +121,14 @@ python3 scripts/validate_compose.py  # تدقيق بنية الملف قبل ا�
 | `air-gapped-gpu` | + vllm (GPU) | نموذج محلي معزول شبكياً | GPU 24GB+ |
 
 ```bash
-docker compose --profile sovereign-lite  up -d --build
-docker compose --profile enterprise-full up -d --build
-docker compose --profile air-gapped-gpu  up -d --build
+docker compose --env-file infra/.env --profile sovereign-lite up -d --build
+# للتطوير: KEYCLOAK_REALM_FILE=realm-dev.json DEPLOYMENT_PROFILE=enterprise-full
+KEYCLOAK_REALM_FILE=realm-dev.json DEPLOYMENT_PROFILE=enterprise-full \\
+  docker compose --env-file infra/.env --profile enterprise-full up -d --build
+# الإنتاج يستخدم realm-prod.json (الافتراضي) ولا يسمح بملف realm-dev.json.
+DEPLOYMENT_PROFILE=enterprise-full APP_ENV=production \\
+  docker compose --env-file infra/.env --profile enterprise-full up -d --build
+docker compose --env-file infra/.env --profile air-gapped-gpu up -d --build
 ```
 
 العناوين: الواجهة `http://localhost:8080` · الـ API `http://localhost:8420`
@@ -141,14 +147,19 @@ docker compose --profile air-gapped-gpu  up -d --build
 
 | المتغير | الافتراضي | الأثر |
 |---|---|---|
-| `APP_ENV` | `development` | `production` يعطّل `X-Demo-User` ويطلب OIDC، ويمنع `DEMO_AUTH_ENABLED=true` |
-| `DEMO_AUTH_ENABLED` | `true` | تطوير فقط — يفشل الإقلاع في الإنتاج |
+| `APP_ENV` | `development` | `production` يمنع وضع العرض ويفرض `OIDC_ISSUER` عند تعطيل العرض؛ كما يمنع realm التطوير |
+| `DEPLOYMENT_PROFILE` | `sovereign-lite` | اضبطه إلى `enterprise-full` حتى يرفض حارس الإقلاع غياب `OIDC_ISSUER` |
+| `KEYCLOAK_REALM_FILE` | `realm-prod.json` | اختر `realm-dev.json` للتطوير فقط؛ يرفض Keycloak هذا الملف عند `APP_ENV=production` |
+| `DEMO_AUTH_ENABLED` | `false` في Compose | يمكن للـ quickstart تفعيله للتطوير فقط؛ يفشل الإقلاع في الإنتاج |
 | `CORS_ORIGINS` | localhost فقط | **لا `*`**؛ أضف أصل الواجهة الحقيقي |
 | `EGRESS_MODE` | `air_gapped` | يظهر في `/healthz` ويمنع أي نداء خارجي |
 | `EMBEDDING_MODEL` / `EMBEDDING_DIM` | `embeddinggemma-300m` / `768` | `BGE-M3` = 1024. خلط الفهرسين يُرفض بـ `EMBEDDING_MODEL_MISMATCH` |
 | `PROVIDER_KEY_ENC_KEY` | — | 32 بايت base64 لتشفير مفاتيح المزوّدين (AES-256-GCM) |
-| `OIDC_ISSUER` / `OIDC_JWKS_URL` | فارغ | فارغ = تعطيل OIDC بسلام |
+| `OIDC_ISSUER` / `OIDC_JWKS_URL` | فارغ | مطلوبان لوضع `enterprise-full` أو الإنتاج مع تعطيل المصادقة التجريبية |
 | `LANGFUSE_PUBLIC_KEY` / `.._SECRET_KEY` | فارغ | الاثنان معاً = تفعيل التتبّع؛ غير ذلك معطّل |
+
+إجراء تدوير KEK الآمن (بما في ذلك `--dry-run`، صلاحيات الملفات، وتسليم تنفيذ
+التدوير الحي للمالك) في [`docs/SECRETS_AND_KEK_ROTATION.md`](SECRETS_AND_KEK_ROTATION.md).
 
 ---
 

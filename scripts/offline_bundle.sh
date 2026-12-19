@@ -70,7 +70,7 @@ load_bundle() {
     info "تحميل $(basename "$f")..."
     gunzip -c "$f" | docker load
   done
-  info "✅ تم تحميل كل الصور. التالي: docker compose --profile air-gapped-gpu up -d"
+  info "✅ تم تحميل كل الصور. التالي: docker compose --env-file infra/.env --profile air-gapped-gpu up -d"
 }
 
 case "${1:-}" in

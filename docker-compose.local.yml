@@ -1,6 +1,6 @@
 #/docker-compose.local.yml - شبكة الوصول المضيف والمنافذ المحلية
 # هذا الملف ينقل إليه تعريفات الشبكة والمنافذ المحلية
-# لتشغيلها: docker compose -f docker-compose.yml -f docker-compose.local.yml --profile sovereign-lite up -d
+# لتشغيلها: docker compose --env-file infra/.env -f docker-compose.yml -f docker-compose.local.yml --profile sovereign-lite up -d
 
 networks:
   host-access:

@@ -1,0 +1,58 @@
+{
+  "agent_id": "Agent-01-WP",
+  "phase": "P1",
+  "package": "WP-3",
+  "branch": "feat/v1.1-hardening",
+  "deliverables": [
+    "docker-compose.yml: internal-only default, seven-service enterprise-full CPU profile, gpu-local profile, production Keycloak settings, and pinned Langfuse/vLLM images",
+    "docker-compose.egress.yml and docs/EGRESS_ALLOWLIST.md: API-only opt-in external network and documented TCP/443 host allowlist/firewall boundary",
+    "infra/postgres/00_enterprise_databases.sql and scripts/ensure_enterprise_databases.sh: repeatable keycloak/langfuse database initialization for fresh and existing volumes",
+    "security/zero_egress.py and backend/tests/security/test_zero_egress.py: air_gapped deny and restricted/egypt_sovereign allowlist-only probe checks",
+    "backend/tests/e2e/test_deployment_artifacts.py and backend/tests/security/test_boot_and_secrets.py: profile/image/database assertions and accepted egress modes",
+    "scripts/local_quickstart.sh and backend/requirements.txt: generated Langfuse headless project keys/server secrets and Langfuse v2-compatible Python SDK",
+    "scripts/offline_bundle.sh, README.md, docs/LOCAL_RUNBOOK.md, docs/ROLE_SPLIT.md, docs/SIGN_OFF.md, docs/SIGN_OFF_v1.0.0.md, models/README.md, backend/rag/parsers.py: gpu-local naming and LDAP/AD runbook alignment",
+    "docs/V1.1_HARDENING_TRACKER.md: AC-P1-09 through AC-P1-12 evidence and P1/overall counts; final operational signature explicitly held pending a successful seven-service health run",
+    "handoffs/agent-01/wp-2-handoff.json included as requested"
+  ],
+  "contracts_touched": [],
+  "tests_passed": true,
+  "test_summary": {
+    "offline_pytest": "324 passed, 2 deselected, 0 failed; WeasyPrint DLL runtime enabled; pre-existing JWT InsecureKeyLengthWarning only",
+    "targeted_wp3": "17 passed",
+    "compose_profiles": "python scripts/validate_compose.py: sovereign-lite 4/4, enterprise-full 7/7, gpu-local 5/5",
+    "compose_config": "--quiet returned exit 0 for sovereign-lite, enterprise-full, gpu-local/air_gapped and restricted override",
+    "postgres_init": "00_enterprise_databases.sql applied twice to an isolated --network none PostgreSQL container; resulting databases: keycloak, langfuse"
+  },
+  "image_manifests": {
+    "langfuse_linux_amd64": "langfuse/langfuse:2@sha256:e7aafd3ccf721821b40f8b2251220b4bb8af5e4877b5c5a8846af5b3318aaf1d",
+    "vllm_linux_amd64": "vllm/vllm-openai:v0.16.0@sha256:d940d90815c6b282337bdffb2cd2a6b32de9efa15456ae72e2633271147e4baa",
+    "keycloak_linux_amd64": "keycloak/keycloak:26.0@sha256:ecd43971114b0c764f8a3288dddab73f98cb473daccc4feaffe4dc14adeaf866"
+  },
+  "operational_gate": {
+    "enterprise_full_clean_start": "NOT VERIFIED",
+    "attempt": "docker compose -p wosol-p1-verify --env-file C:/Users/ahmed/AppData/Local/Temp/wosol-p1-verify-vljf61iv.env --profile enterprise-full up -d --build --wait --wait-timeout 600",
+    "result": "Timed out after 20 minutes while building the API: Debian package index download was extremely slow and had a TLS handshake timeout. No temporary Compose containers were created; no seven-service healthy output exists.",
+    "cleanup": "docker compose -p wosol-p1-verify --env-file C:/Users/ahmed/AppData/Local/Temp/wosol-p1-verify-vljf61iv.env --profile enterprise-full down -v --remove-orphans returned 'No resource found to remove'; temporary env file removed.",
+    "original_sovereign_containers_afterward": [
+      "sovereign-ai-api-1: Up 20 hours (healthy)",
+      "sovereign-ai-frontend-1: Up 20 hours (healthy)",
+      "sovereign-ai-postgres-1: Up 26 hours (healthy)",
+      "sovereign-ai-redis-1: Up 27 hours (healthy)"
+    ]
+  },
+  "security_checks": {
+    "no_contracts_modified": true,
+    "infra_env_not_read_or_printed": true,
+    "no_sovereigneg_requests": true,
+    "vllm_image_not_downloaded": true,
+    "existing_sovereign_containers_or_volumes_not_modified": true,
+    "temporary_enterprise_project_removed": true,
+    "temporary_test_env_removed": true
+  },
+  "known_limitations": [
+    "P1's configuration acceptance items total 12/12, but the P1 operational exit gate and WP-3 signature remain pending until an isolated enterprise-full run records postgres, redis, keycloak, langfuse, api, frontend, and nginx all healthy.",
+    "The Docker egress network is external and opt-in. Hostname allowlisting requires the operator's firewall-managed network; a normal Docker bridge cannot enforce FQDN ACLs. The policy tests validate probe selection, not an external firewall deployment.",
+    "LDAP/AD federation remains an optional operator-configured Keycloak procedure, documented in docs/LOCAL_RUNBOOK.md."
+  ],
+  "ready_for_review": false
+}

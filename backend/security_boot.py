@@ -240,8 +240,12 @@ def check_environment(env: dict[str, str] | None = None) -> BootReport:
                 + ", ".join(weak_variables)
             )
 
-        if (env.get("EGRESS_MODE") or "air_gapped") not in ("air_gapped", "restricted"):
-            problems.append("EGRESS_MODE must be air_gapped or restricted in production")
+        if (env.get("EGRESS_MODE") or "air_gapped") not in (
+            "air_gapped", "restricted", "egypt_sovereign"
+        ):
+            problems.append(
+                "EGRESS_MODE must be air_gapped, restricted, or egypt_sovereign in production"
+            )
 
     return BootReport(env=app_env, demo_auth=demo_auth, production=production, problems=problems)
 

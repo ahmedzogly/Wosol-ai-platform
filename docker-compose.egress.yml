@@ -1,0 +1,11 @@
+# Opt-in only for restricted / egypt_sovereign deployments.
+# Provision this external network through the host's FQDN-aware egress firewall;
+# Docker bridge networks alone do not provide destination allowlisting.
+services:
+  api:
+    networks: [internal, egress]
+
+networks:
+  egress:
+    external: true
+    name: ${EGRESS_NETWORK_NAME:-wosol-egress}

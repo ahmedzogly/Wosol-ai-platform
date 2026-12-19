@@ -1,20 +1,11 @@
 # =====================================================================
-# docker-compose.yml · v1.0.0-final (WP-5.2)
-# ثلاثة أوضاع تشغيل (profiles):
-#   sovereign-lite   : الحزمة الخفيفة — Postgres + API + الواجهة. بلا Keycloak/Langfuse.
-#                      للعرض المحلي والمكاتب الصغيرة (CPU فقط).
-#   enterprise-full  : lite + Keycloak (OIDC حقيقي) + Langfuse (تتبّع) + Nginx edge.
-#   air-gapped-gpu   : كل ما سبق + vLLM محلي على GPU، وشبكة zero-egress.
-#
-# التشغيل:
-#   cp infra/.env.example infra/.env      # واملأ القيم (لا مفاتيح في هذا الملف)
-#   docker compose --env-file infra/.env --profile sovereign-lite up -d
-#   docker compose --env-file infra/.env --profile air-gapped-gpu up -d
-#
-# ⚠️ قواعد ثابتة:
-#   • لا أسرار صريحة هنا — كلها ${...} من infra/.env (مُستثنى من git).
-#   • API_PORT داخلي، وعنوان الواجهة العام يُحسب من PUBLIC_HOST/PUBLIC_PORT.
-#   • الشبكة internal موسومة internal:true = لا خروج للإنترنت إطلاقاً.
+# docker-compose.yml · WP-3
+# Profiles:
+#   sovereign-lite  : Postgres + Redis + API + frontend (CPU).
+#   enterprise-full : the seven enterprise services, CPU only.
+#   gpu-local       : sovereign-lite services + local vLLM; GPU isolated.
+# Restricted egress is opt-in via docker-compose.egress.yml and a
+# firewall-managed external network. The default internal network is closed.
 # =====================================================================
 name: sovereign-ai
 
@@ -30,16 +21,15 @@ x-api-env: &api-env
   DEPLOYMENT_PROFILE: ${DEPLOYMENT_PROFILE:-${COMPOSE_PROFILES:-sovereign-lite}}
   DEFAULT_TENANT_ID: ${DEFAULT_TENANT_ID:-}
   EGRESS_MODE: ${EGRESS_MODE:-air_gapped}
+  EGRESS_ALLOWLIST: ${EGRESS_ALLOWLIST:-api.openai.com,api.anthropic.com,api.mistral.ai,generativelanguage.googleapis.com}
   DB_DSN: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
   REDIS_URL: redis://redis:6379/0
-  # WP-7.3: أصل الواجهة كما يراه المتصفح — لا "*" أبداً
   CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:8420}
-  # WP-2 (اختياري): يُفعَّل تلقائياً عند وجود القيم
   OIDC_ISSUER: ${OIDC_ISSUER:-}
   OIDC_AUDIENCE: ${OIDC_AUDIENCE:-sovereign-api}
   OIDC_JWKS_URL: ${OIDC_JWKS_URL:-}
-  # WP-5 (اختياري): Langfuse معطّل ما لم يوجد مفتاحان
-  LANGFUSE_HOST: ${LANGFUSE_HOST:-}
+  # Tracing stays disabled when either API key is absent.
+  LANGFUSE_HOST: http://langfuse:3000
   LANGFUSE_PUBLIC_KEY: ${LANGFUSE_PUBLIC_KEY:-}
   LANGFUSE_SECRET_KEY: ${LANGFUSE_SECRET_KEY:-}
   PROVIDER_KEY_ENC_KEY: ${PROVIDER_KEY_ENC_KEY}
@@ -47,22 +37,21 @@ x-api-env: &api-env
   EMBEDDING_DIM: ${EMBEDDING_DIM:-768}
 
 services:
-  # ------------------------------ البيانات ------------------------------
   postgres:
     image: pgvector/pgvector:pg16
-    profiles: ["sovereign-lite", "enterprise-full", "air-gapped-gpu"]
+    profiles: ["sovereign-lite", "enterprise-full", "gpu-local"]
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-sovereign}
       POSTGRES_USER: ${POSTGRES_USER:-sovereign_app}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD مطلوب في infra/.env}
     volumes:
       - pgdata:/var/lib/postgresql/data
+      - ./infra/postgres/00_enterprise_databases.sql:/docker-entrypoint-initdb.d/00_enterprise_databases.sql:ro
       - ./contracts/db_schema.sql:/docker-entrypoint-initdb.d/01_schema.sql:ro
       - ./infra/migrations/001_documents_external_id.sql:/docker-entrypoint-initdb.d/02_migration_001.sql:ro
       - ./infra/migrations/002_chunks_768.sql:/docker-entrypoint-initdb.d/03_migration_002.sql:ro
       - ./infra/migrations/003_documents_governance.sql:/docker-entrypoint-initdb.d/04_migration_003.sql:ro
       - ./infra/migrations/004_reporting_views.sql:/docker-entrypoint-initdb.d/05_migration_004.sql:ro
-
     healthcheck:
       <<: *hc
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-sovereign_app} -d ${POSTGRES_DB:-sovereign}"]
@@ -71,7 +60,7 @@ services:
 
   redis:
     image: redis:7-alpine
-    profiles: ["sovereign-lite", "enterprise-full", "air-gapped-gpu"]
+    profiles: ["sovereign-lite", "enterprise-full", "gpu-local"]
     command: ["redis-server", "--appendonly", "no", "--maxmemory", "256mb",
               "--maxmemory-policy", "allkeys-lru"]
     healthcheck:
@@ -80,11 +69,10 @@ services:
     restart: unless-stopped
     networks: [internal]
 
-  # ------------------------------- الهوية -------------------------------
-  # اختياري: في sovereign-lite يعمل API بـ DEMO_AUTH_ENABLED=true محلياً فقط.
   keycloak:
-    image: quay.io/keycloak/keycloak:26.0
-    profiles: ["enterprise-full", "air-gapped-gpu"]
+    image: keycloak/keycloak:26.0@sha256:ecd43971114b0c764f8a3288dddab73f98cb473daccc4feaffe4dc14adeaf866
+    platform: linux/amd64
+    profiles: ["enterprise-full"]
     entrypoint: ["/bin/sh", "/opt/keycloak-entrypoint.sh"]
     command: []
     environment:
@@ -93,10 +81,15 @@ services:
       KC_BOOTSTRAP_ADMIN_USERNAME: ${KC_ADMIN_USER:-admin}
       KC_BOOTSTRAP_ADMIN_PASSWORD: ${KC_ADMIN_PASSWORD:?KC_ADMIN_PASSWORD مطلوب}
       KC_DB: postgres
-      KC_DB_URL: jdbc:postgresql://postgres:5432/${POSTGRES_DB:-sovereign}
+      KC_DB_URL: jdbc:postgresql://postgres:5432/keycloak
       KC_DB_USERNAME: ${POSTGRES_USER:-sovereign_app}
       KC_DB_PASSWORD: ${POSTGRES_PASSWORD}
       KC_HEALTH_ENABLED: "true"
+      KC_HTTP_ENABLED: "true"
+      KC_HTTP_RELATIVE_PATH: /auth
+      KC_PROXY_HEADERS: xforwarded
+      KC_HOSTNAME: ${KEYCLOAK_PUBLIC_URL:-https://localhost:${EDGE_PORT:-8443}/auth}
+      KC_HOSTNAME_STRICT: "true"
     volumes:
       - ./infra/keycloak/${KEYCLOAK_REALM_FILE:-realm-prod.json}:/opt/keycloak/data/import/realm.json:ro
       - ./scripts/keycloak_entrypoint.sh:/opt/keycloak-entrypoint.sh:ro
@@ -109,30 +102,42 @@ services:
     restart: unless-stopped
     networks: [internal]
 
-  # ------------------------------- التتبّع ------------------------------
-  # اختياري: التتبّع معطّل بلا مفاتيح (Tracer.from_env).
   langfuse:
-    image: langfuse/langfuse:2
-    profiles: ["enterprise-full", "air-gapped-gpu"]
+    image: langfuse/langfuse:2@sha256:e7aafd3ccf721821b40f8b2251220b4bb8af5e4877b5c5a8846af5b3318aaf1d
+    platform: linux/amd64
+    profiles: ["enterprise-full"]
     environment:
-      DATABASE_URL: postgresql://${POSTGRES_USER:-sovereign_app}:${POSTGRES_PASSWORD}@postgres:5432/${LANGFUSE_DB:-langfuse}
+      DATABASE_URL: postgresql://${POSTGRES_USER:-sovereign_app}:${POSTGRES_PASSWORD}@postgres:5432/langfuse
       NEXTAUTH_SECRET: ${LANGFUSE_NEXTAUTH_SECRET:-}
       SALT: ${LANGFUSE_SALT:-}
+      ENCRYPTION_KEY: ${LANGFUSE_ENCRYPTION_KEY:-}
       NEXTAUTH_URL: ${LANGFUSE_PUBLIC_URL:-http://localhost:3001}
       TELEMETRY_ENABLED: "false"
+      LANGFUSE_INIT_ORG_ID: ${LANGFUSE_INIT_ORG_ID:-wosol-local}
+      LANGFUSE_INIT_ORG_NAME: ${LANGFUSE_INIT_ORG_NAME:-Wosol Local}
+      LANGFUSE_INIT_PROJECT_ID: ${LANGFUSE_INIT_PROJECT_ID:-wosol-local}
+      LANGFUSE_INIT_PROJECT_NAME: ${LANGFUSE_INIT_PROJECT_NAME:-Wosol Local}
+      LANGFUSE_INIT_PROJECT_PUBLIC_KEY: ${LANGFUSE_PUBLIC_KEY:-}
+      LANGFUSE_INIT_PROJECT_SECRET_KEY: ${LANGFUSE_SECRET_KEY:-}
+      LANGFUSE_INIT_USER_EMAIL: ${LANGFUSE_ADMIN_EMAIL:-}
+      LANGFUSE_INIT_USER_NAME: ${LANGFUSE_ADMIN_NAME:-Wosol Admin}
+      LANGFUSE_INIT_USER_PASSWORD: ${LANGFUSE_ADMIN_PASSWORD:-}
+    ports: ["127.0.0.1:${LANGFUSE_HOST_PORT:-3001}:3000"]
     depends_on:
       postgres: { condition: service_healthy }
+    healthcheck:
+      <<: *hc
+      start_period: 120s
+      test: ["CMD-SHELL", "node -e \"fetch('http://127.0.0.1:3000/api/public/health').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))\""]
     restart: unless-stopped
     networks: [internal]
 
-  # ------------------------------- التطبيقات ----------------------------
   api:
     build: { context: ./backend }
-    profiles: ["sovereign-lite", "enterprise-full", "air-gapped-gpu"]
+    profiles: ["sovereign-lite", "enterprise-full", "gpu-local"]
     environment: *api-env
     volumes:
       - ./infra/migrations:/app/infra/migrations:ro
-# للوصول المباشر للتشخيص (اختياري): 8420 على المضيف (مقيد بـ 127.0.0.1)
     ports: ["127.0.0.1:${API_HOST_PORT:-8420}:8420"]
     depends_on:
       postgres: { condition: service_healthy }
@@ -145,8 +150,7 @@ services:
 
   frontend:
     build: { context: ./frontend }
-    profiles: ["sovereign-lite", "enterprise-full", "air-gapped-gpu"]
-    # الرابط العام الذي يفتحه المتصفح (مقيد بـ 127.0.0.1); الـ API يُحقن داخلياً باسم الخدمة.
+    profiles: ["sovereign-lite", "enterprise-full", "gpu-local"]
     ports: ["127.0.0.1:${PUBLIC_PORT:-8080}:80"]
     environment:
       API_INTERNAL_URL: http://api:8420
@@ -158,7 +162,6 @@ services:
     restart: unless-stopped
     networks: [internal]
 
-  # ------------------------------- البوابة (Nginx) ----------------------
   nginx:
     image: nginx:1.27-alpine
     profiles: ["enterprise-full"]
@@ -170,15 +173,17 @@ services:
       api: { condition: service_started }
       frontend: { condition: service_started }
       keycloak: { condition: service_started }
+    healthcheck:
+      <<: *hc
+      test: ["CMD-SHELL", "wget --no-check-certificate -qO /dev/null https://127.0.0.1/healthz || exit 1"]
     restart: unless-stopped
     networks: [internal]
 
-  # ---------------------------- vLLM المحلي -----------------------------
-  # air-gapped-gpu فقط. الأوزان تُحمَّل مسبقاً في ./models عبر offline bundle؛
-  # لا يُسمح بأي تنزيل عند الإقلاع (HF_HUB_OFFLINE=1).
+  # Future Local GPU OCR and Reranker services belong to gpu-local only.
   vllm:
-    image: vllm/vllm-openai:v0.6.4
-    profiles: ["air-gapped-gpu"]
+    image: vllm/vllm-openai:v0.16.0@sha256:d940d90815c6b282337bdffb2cd2a6b32de9efa15456ae72e2633271147e4baa
+    platform: linux/amd64
+    profiles: ["gpu-local"]
     command: ["--model", "/models/${VLLM_MODEL_DIR:-Qwen3-32B-AWQ}",
               "--served-model-name", "${VLLM_MODEL_NAME:-sovereign-local}",
               "--max-model-len", "32768", "--gpu-memory-utilization", "0.90",
@@ -198,11 +203,10 @@ services:
       test: ["CMD-SHELL", "curl -sf http://127.0.0.1:8000/v1/models || exit 1"]
     networks:
       internal:
-        aliases: [vllm]        # 🔒 بلا منافذ على المضيف وبلا egress
+        aliases: [vllm]
     restart: unless-stopped
 
 networks:
-  # داخلي بالكامل: يمنع أي خروج للإنترنت (zero-egress).
   internal:
     driver: bridge
     internal: true

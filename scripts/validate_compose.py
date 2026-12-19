@@ -18,8 +18,9 @@ COMPOSE = ROOT / "docker-compose.yml"
 PROFILES = {
     "sovereign-lite": {"postgres", "redis", "api", "frontend"},
     "enterprise-full": {"postgres", "redis", "api", "frontend", "keycloak", "langfuse", "nginx"},
-    "air-gapped-gpu": {"postgres", "redis", "api", "frontend", "keycloak", "langfuse", "vllm"},
+    "gpu-local": {"postgres", "redis", "api", "frontend", "vllm"},
 }
+EGRESS_COMPOSE = ROOT / "docker-compose.egress.yml"
 # أنماط أسرار حقيقية لا يجوز ظهورها في ملف يُرفع إلى git
 SECRET_PATTERNS = [
     r"sk-[A-Za-z0-9]{16,}", r"AKIA[0-9A-Z]{16}", r"-----BEGIN [A-Z ]*PRIVATE KEY-----",
@@ -54,21 +55,30 @@ def main() -> int:
     if services.get("vllm", {}).get("ports"):
         problems.append("vllm: يجب ألا يملك منافذ على المضيف (zero-egress)")
 
-    # شبكة داخلية مغلقة؛ لا شبكات خارجية أو شبكات إضافية قابلة للخروج.
+    # الافتراضي air-gapped؛ egress اختياري وموجود في override منفصل.
     networks = data.get("networks", {})
     internal = networks.get("internal", {})
     if internal.get("internal") is not True:
         problems.append("الشبكة internal غير موسومة internal: true")
-    for network_name, network in networks.items():
-        if network.get("external") is True:
-            problems.append(f"الشبكة {network_name} معرفة كشبكة خارجية")
     if set(networks) != {"internal"}:
-        problems.append(f"شبكات غير مسموح بها: {sorted(set(networks) - {'internal'})}")
+        problems.append(f"شبكات غير مسموح بها في الوضع الافتراضي: {sorted(set(networks) - {'internal'})}")
 
-    # كل الخدمات على الشبكة الداخلية
     for name, svc in services.items():
         if "internal" not in (svc.get("networks") or []):
             problems.append(f"{name}: خارج الشبكة الداخلية")
+
+    if not EGRESS_COMPOSE.is_file():
+        problems.append("ملف docker-compose.egress.yml غير موجود")
+    else:
+        egress_data = yaml.safe_load(EGRESS_COMPOSE.read_text(encoding="utf-8"))
+        egress_network = (egress_data.get("networks") or {}).get("egress", {})
+        egress_api = (egress_data.get("services") or {}).get("api", {})
+        if egress_network.get("external") is not True:
+            problems.append("شبكة egress يجب أن تكون خارجية ومدارة بسياسة جدار ناري")
+        if set(egress_api.get("networks") or []) != {"internal", "egress"}:
+            problems.append("override يجب أن يربط api وحدها بشبكتي internal وegress")
+        if set(egress_data.get("services", {})) != {"api"}:
+            problems.append("override egress يجب ألا يغيّر خدمات غير api")
 
     # لا تُنشر قواعد البيانات أو Redis على المضيف، وأي منفذ منشور يجب أن يقتصر على loopback.
     for name, svc in services.items():
@@ -98,6 +108,11 @@ def main() -> int:
     # migrations يجب أن تكون ملفات مباشرة في مجلد init؛ seed التجريبي لا يعمل تلقائياً.
     postgres_volumes = services.get("postgres", {}).get("volumes") or []
     mounted_sources = {_volume_source(v) for v in postgres_volumes if isinstance(v, str)}
+    database_init = "./infra/postgres/00_enterprise_databases.sql"
+    if not any(isinstance(v, str) and v.startswith(database_init + ":")
+               and "/docker-entrypoint-initdb.d/00_enterprise_databases.sql" in v
+               for v in postgres_volumes):
+        problems.append("postgres: تهيئة قاعدتي keycloak/langfuse غير مثبتة في initdb")
     migration_files = (
         "001_documents_external_id.sql",
         "002_chunks_768.sql",

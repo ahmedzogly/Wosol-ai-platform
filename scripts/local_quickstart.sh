@@ -37,6 +37,8 @@ ask()  { # ask "<prompt>" "<default>" ; echoes value
   echo "${answer:-$default}"
 }
 randkey() { python3 -c 'import base64,os;print(base64.b64encode(os.urandom(32)).decode())'; }
+randtoken() { python3 -c 'import secrets;print(secrets.token_urlsafe(32))'; }
+randhex() { python3 -c 'import secrets;print(secrets.token_hex(32))'; }
 
 need() { command -v "$1" >/dev/null 2>&1 || die "الأمر المطلوب غير مثبّت: $1"; }
 need python3
@@ -52,6 +54,12 @@ fi
 if [ ! -f infra/.env ] || [ "$ASSUME_YES" = "1" ]; then
   pg_pass="$(ask "كلمة مرور Postgres" "sovereign_dev_$(python3 -c 'import secrets;print(secrets.token_hex(4))')")"
   emb_model="$(ask "نموذج التضمين (768=embeddinggemma-300m | 1024=BGE-M3)" "embeddinggemma-300m")"
+  langfuse_public="pk-lf-$(randtoken)"
+  langfuse_secret="sk-lf-$(randtoken)"
+  langfuse_admin_password="$(randtoken)"
+  langfuse_nextauth_secret="$(randtoken)"
+  langfuse_salt="$(randtoken)"
+  langfuse_encryption_key="$(randhex)"
   case "$emb_model" in
     *BGE*|*bge*) emb_dim=1024 ;;
     *) emb_dim=768 ;;
@@ -81,17 +89,27 @@ OIDC_ISSUER=
 OIDC_AUDIENCE=sovereign-api
 OIDC_JWKS_URL=
 
-# Langfuse (اختياري تماماً)
-LANGFUSE_HOST=
-LANGFUSE_PUBLIC_KEY=
-LANGFUSE_SECRET_KEY=
+# Langfuse: project keys and server secrets are generated locally; never logged.
+LANGFUSE_HOST=http://localhost:3001
+LANGFUSE_PUBLIC_KEY=$langfuse_public
+LANGFUSE_SECRET_KEY=$langfuse_secret
+LANGFUSE_NEXTAUTH_SECRET=$langfuse_nextauth_secret
+LANGFUSE_SALT=$langfuse_salt
+LANGFUSE_ENCRYPTION_KEY=$langfuse_encryption_key
+LANGFUSE_ADMIN_EMAIL=admin@example.invalid
+LANGFUSE_ADMIN_NAME=Wosol-Admin
+LANGFUSE_ADMIN_PASSWORD=$langfuse_admin_password
+LANGFUSE_INIT_ORG_ID=wosol-local
+LANGFUSE_INIT_ORG_NAME=Wosol-Local
+LANGFUSE_INIT_PROJECT_ID=wosol-local
+LANGFUSE_INIT_PROJECT_NAME=Wosol-Local
 
 VLLM_MODEL_DIR=
 VLLM_MODEL_NAME=sovereign-local
 KEYCLOAK_REALM_FILE=realm-dev.json
 ENVFILE
   chmod 600 infra/.env
-  ok "أُنشئ infra/.env (صلاحيات 600) — بلا أي سرّ مكتوب في الكود"
+  ok "أُنشئ infra/.env (صلاحيات 600) مع مفاتيح Langfuse مولّدة محلياً — لا تُطبع الأسرار"
 fi
 set -a; . infra/.env; set +a
 ok "EMBEDDING=$EMBEDDING_MODEL (${EMBEDDING_DIM} بعداً) · EGRESS_MODE=$EGRESS_MODE"

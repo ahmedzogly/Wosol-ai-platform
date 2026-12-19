@@ -11,7 +11,7 @@ COMPOSE = ROOT / "docker-compose.yml"
 REQUIRED = {
     "sovereign-lite": {"postgres", "redis", "api", "frontend"},
     "enterprise-full": {"postgres", "redis", "api", "frontend", "keycloak", "langfuse", "nginx"},
-    "air-gapped-gpu": {"postgres", "redis", "api", "frontend", "keycloak", "langfuse", "vllm"},
+    "gpu-local": {"postgres", "redis", "api", "frontend", "vllm"},
 }
 
 
@@ -37,6 +37,32 @@ def test_vllm_never_publishes_host_ports():
     vllm = _compose()["services"]["vllm"]
     assert not vllm.get("ports")
     assert vllm["environment"]["HF_HUB_OFFLINE"] == "1"
+    assert "v0.16.0@sha256:" in vllm["image"]
+    assert vllm["platform"] == "linux/amd64"
+
+
+def test_enterprise_is_cpu_only_and_langfuse_is_pinned_to_amd64():
+    services = _compose()["services"]
+    assert "vllm" not in REQUIRED["enterprise-full"]
+    assert services["langfuse"]["image"].startswith("langfuse/langfuse:2@sha256:")
+    assert services["langfuse"]["platform"] == "linux/amd64"
+    assert services["keycloak"]["environment"]["KC_DB_URL"].endswith("/keycloak")
+    assert services["langfuse"]["environment"]["DATABASE_URL"].endswith("/langfuse")
+
+
+def test_keycloak_uses_production_command_and_distinct_database_init():
+    entrypoint = (ROOT / "scripts" / "keycloak_entrypoint.sh").read_text(encoding="utf-8")
+    databases = (ROOT / "infra" / "postgres" / "00_enterprise_databases.sql").read_text(encoding="utf-8")
+    assert "kc.sh start --import-realm" in entrypoint
+    assert "start-dev" not in entrypoint
+    assert "'keycloak'" in databases and "'langfuse'" in databases and "\\gexec" in databases
+
+
+def test_egress_is_an_explicit_api_only_override():
+    override = yaml.safe_load((ROOT / "docker-compose.egress.yml").read_text(encoding="utf-8"))
+    assert set(override["services"]) == {"api"}
+    assert override["networks"]["egress"]["external"] is True
+    assert set(override["services"]["api"]["networks"]) == {"internal", "egress"}
 
 
 def test_compose_has_no_explicit_secrets_or_wildcard_cors():

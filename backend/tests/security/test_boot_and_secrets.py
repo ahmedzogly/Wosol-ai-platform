@@ -67,11 +67,12 @@ def test_production_with_weak_db_password_refuses_to_start():
     assert "DATABASE_DSN" in str(exc.value)
 
 
-def test_production_with_good_config_starts():
+@pytest.mark.parametrize("egress_mode", ["air_gapped", "restricted", "egypt_sovereign"])
+def test_production_accepts_supported_egress_modes(egress_mode):
     report = run_startup_guard(_env(APP_ENV="production", DEMO_AUTH_ENABLED="false",
-                                   PROVIDER_KEY_ENC_KEY=GOOD_KEK, EGRESS_MODE="air_gapped",
+                                   PROVIDER_KEY_ENC_KEY=GOOD_KEK, EGRESS_MODE=egress_mode,
                                    OIDC_ISSUER="https://idp.example/realms/sovereign",
-                                   DATABASE_DSN="postgresql://app:S7rong#Pass@db:5432/x"))
+                                   DATABASE_DSN="postgresql://u:S7rong#Pass@db:5432/x"))
     assert report.ok
 
 

@@ -31,4 +31,4 @@ if [ "$app_env" = production ]; then
   done
 fi
 
-exec /opt/keycloak/bin/kc.sh start-dev --http-enabled=true --hostname-strict=false --import-realm
+exec /opt/keycloak/bin/kc.sh start --import-realm

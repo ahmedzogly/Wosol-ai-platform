@@ -47,7 +47,7 @@ class OCRBackend:
         if not self.available:
             raise ParserUnavailable(
                 "OCR backend not installed (paddleocr/falcon-ocr). "
-                "Install in the air-gapped-gpu profile; page will be quarantined."
+                "Install in the gpu-local profile; page will be quarantined."
             )
         raise ParserUnavailable("OCR adapter not wired in this build")  # pragma: no cover
 

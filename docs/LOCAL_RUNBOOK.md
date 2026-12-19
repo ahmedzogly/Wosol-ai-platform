@@ -17,7 +17,7 @@ bash scripts/local_quickstart.sh
 السكربت يطلب منك أربعة قرارات فقط (كلمة مرور القاعدة، نموذج التضمين، وهكذا)،
 ثم:
 
-1. ينشئ `infra/.env` بصلاحيات `600` ومفاتيح مولَّدة عشوائياً (لا سرّ مكتوب في الكود).
+1. ينشئ `infra/.env` بصلاحيات `600` ومفاتيح مولَّدة عشوائياً (لا سرّ مكتوب في الكود)، بما فيها مفاتيح مشروع Langfuse وأسرار تشغيله دون طباعتها.
 2. يشغّل PostgreSQL محلياً على `127.0.0.1:55432` ويطبّق المخطط والترحيلات والبذور.
 3. يرفع الواجهة البرمجية على `http://localhost:8420`.
 4. يفتح بناء الواجهة العربية على `http://localhost:4173`.
@@ -117,8 +117,8 @@ python3 scripts/validate_compose.py  # تدقيق بنية الملف قبل ا�
 | الوضع | الخدمات | الاستخدام | الموارد |
 |---|---|---|---|
 | `sovereign-lite` | postgres · redis · api · frontend | مكتب صغير، عرض محلي، CI | CPU فقط |
-| `enterprise-full` | + keycloak · langfuse | مؤسسة بهوية OIDC وتتبّع | CPU فقط |
-| `air-gapped-gpu` | + vllm (GPU) | نموذج محلي معزول شبكياً | GPU 24GB+ |
+| `enterprise-full` | postgres · redis · keycloak · langfuse · api · frontend · nginx | هوية OIDC وتتبّع | CPU فقط (7 خدمات) |
+| `gpu-local` | sovereign-lite + vllm | نموذج محلي معزول شبكياً | GPU 24GB+ |
 
 ```bash
 docker compose --env-file infra/.env --profile sovereign-lite up -d --build
@@ -128,15 +128,32 @@ KEYCLOAK_REALM_FILE=realm-dev.json DEPLOYMENT_PROFILE=enterprise-full \\
 # الإنتاج يستخدم realm-prod.json (الافتراضي) ولا يسمح بملف realm-dev.json.
 DEPLOYMENT_PROFILE=enterprise-full APP_ENV=production \\
   docker compose --env-file infra/.env --profile enterprise-full up -d --build
-docker compose --env-file infra/.env --profile air-gapped-gpu up -d --build
+docker compose --env-file infra/.env --profile gpu-local up -d --build
 ```
 
-العناوين: الواجهة `http://localhost:8080` · الـ API `http://localhost:8420`
-(قابلة للتغيير عبر `PUBLIC_PORT` و`API_HOST_PORT`).
+العناوين: الواجهة `http://localhost:8080` · الـ API `http://localhost:8420` ·
+واجهة Langfuse `http://localhost:3001` (كلها loopback، قابلة للتغيير عبر متغيرات المنافذ).
+
+عند الإقلاع النظيف، ينشئ PostgreSQL قاعدتي `keycloak` و`langfuse` من
+`infra/postgres/00_enterprise_databases.sql` قبل بقية التهيئة. للـ volume الموجود
+مسبقاً، أعد تشغيل الخطوة الآمنة والمتكررة قبل تشغيل خدمات Enterprise:
+
+```bash
+bash scripts/ensure_enterprise_databases.sh
+```
+
+Keycloak يعمل بأمر الإنتاج `start` خلف TLS الذي ينهيه Nginx، ويعلن العنوان
+`KEYCLOAK_PUBLIC_URL` مع المسار `/auth`. ربط LDAP/Active Directory اختياري:
+بعد إقلاع Keycloak، اضبط User Federation من لوحة الإدارة (LDAP URL/TLS، bind DN
+وكلمة مروره من secret store، وuser/group mappers) ثم اختبر الاتصال والمزامنة؛ لا
+تُضمّن بيانات bind أو شهادات خاصة في Compose أو Git.
 
 **قاعدة الشبكة:** كل الخدمات على شبكة `internal` الموسومة `internal: true`
-(zero-egress). خدمة `vllm` لا تنشر أي منفذ على المضيف، وتعمل بـ
-`HF_HUB_OFFLINE=1` — لا تنزيل أوزان وقت التشغيل؛ الأوزان تُوضع مسبقاً في `models/`.
+(zero-egress) افتراضياً. `restricted` و`egypt_sovereign` فقط يستخدمان
+`docker-compose.egress.yml` مع شبكة خارجية محكومة بجدار ناري؛ راجع
+[`docs/EGRESS_ALLOWLIST.md`](EGRESS_ALLOWLIST.md). لا تستخدم override في `air_gapped`.
+لا تنشر خدمة `vllm` منفذاً على المضيف، وتعمل بـ`HF_HUB_OFFLINE=1` — الأوزان
+تُوضع مسبقاً في `models/`؛ `enterprise-full` لا يحتوي خدمات GPU.
 
 **RTL والتصدير:** صورة الـ API تحتوي حزم Pango/Cairo وخطوط DejaVu اللازمة
 لـ WeasyPrint، لذا يعمل تصدير PDF العربي داخل الحاوية كما يعمل محلياً.
@@ -152,11 +169,15 @@ docker compose --env-file infra/.env --profile air-gapped-gpu up -d --build
 | `KEYCLOAK_REALM_FILE` | `realm-prod.json` | اختر `realm-dev.json` للتطوير فقط؛ يرفض Keycloak هذا الملف عند `APP_ENV=production` |
 | `DEMO_AUTH_ENABLED` | `false` في Compose | يمكن للـ quickstart تفعيله للتطوير فقط؛ يفشل الإقلاع في الإنتاج |
 | `CORS_ORIGINS` | localhost فقط | **لا `*`**؛ أضف أصل الواجهة الحقيقي |
-| `EGRESS_MODE` | `air_gapped` | يظهر في `/healthz` ويمنع أي نداء خارجي |
+| `EGRESS_MODE` | `air_gapped` | `air_gapped` بلا شبكة egress؛ `restricted` و`egypt_sovereign` يتطلبان override وشبكة خارجية محكومة، انظر `docs/EGRESS_ALLOWLIST.md` |
 | `EMBEDDING_MODEL` / `EMBEDDING_DIM` | `embeddinggemma-300m` / `768` | `BGE-M3` = 1024. خلط الفهرسين يُرفض بـ `EMBEDDING_MODEL_MISMATCH` |
 | `PROVIDER_KEY_ENC_KEY` | — | 32 بايت base64 لتشفير مفاتيح المزوّدين (AES-256-GCM) |
 | `OIDC_ISSUER` / `OIDC_JWKS_URL` | فارغ | مطلوبان لوضع `enterprise-full` أو الإنتاج مع تعطيل المصادقة التجريبية |
-| `LANGFUSE_PUBLIC_KEY` / `.._SECRET_KEY` | فارغ | الاثنان معاً = تفعيل التتبّع؛ غير ذلك معطّل |
+| `LANGFUSE_PUBLIC_KEY` / `LANGFUSE_SECRET_KEY` | مولّدان في quickstart | الاثنان معاً = تفعيل التتبّع؛ غياب أحدهما يجعل API tracer no-op ولا يمنع الإقلاع |
+| `LANGFUSE_NEXTAUTH_SECRET` / `LANGFUSE_SALT` / `LANGFUSE_ENCRYPTION_KEY` | مولّدة في quickstart | مفاتيح تشغيل Langfuse v2؛ استخدم قيماً مستقلة لكل بيئة |
+| `LANGFUSE_HOST_PORT` | `3001` | واجهة Langfuse محصورة على loopback |
+| `EGRESS_ALLOWLIST` | القائمة في `docs/EGRESS_ALLOWLIST.md` | FQDNs مفصولة بفواصل؛ السماح الخارجي TCP/443 فقط عبر firewall |
+| `KEYCLOAK_PUBLIC_URL` | `https://localhost:8443/auth` | عنوان HTTPS الخارجي الذي يعلنه Keycloak خلف Nginx |
 
 إجراء تدوير KEK الآمن (بما في ذلك `--dry-run`، صلاحيات الملفات، وتسليم تنفيذ
 التدوير الحي للمالك) في [`docs/SECRETS_AND_KEK_ROTATION.md`](SECRETS_AND_KEK_ROTATION.md).

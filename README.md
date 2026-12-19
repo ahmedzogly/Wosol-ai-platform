@@ -15,8 +15,8 @@
 | `contracts/db_schema.sql` | العقد الكامل لقاعدة البيانات (PostgreSQL + pgvector) — **مُجمّد** |
 | `contracts/openapi.yaml` | العقد الكامل للـ API (OpenAPI 3.1) — **مُجمّد** |
 | `security/GUARDRAILS.md` | مصفوفة السيادة، SSRF، ACL، PII، HITL، وسجل التدقيق + قائمة الرفض التلقائي |
-| `security/zero_egress.py` | أداة إثبات عزل الشبكة في وضع air-gapped |
-| `docker-compose.yml` | ملفان شخصيان: `sovereign-cloud` / `air-gapped-gpu` |
+| `security/zero_egress.py` | اختبار air-gapped وقياس مضيفي egress المقيّد؛ سياسة الجدار الناري في `docs/EGRESS_ALLOWLIST.md` |
+| `docker-compose.yml` | `sovereign-lite`, `enterprise-full` (CPU), و`gpu-local`; egress اختياري عبر override |
 | `infra/nginx/nginx.conf` | TLS 1.3 فقط + Rate limit لكل مستأجر + ترويسات أمان |
 | `handoffs/` | تقارير التسليم لكل وكيل (JSON Schema + مثال Agent 02) |
 
@@ -68,8 +68,8 @@ docker compose --env-file infra/.env --profile sovereign-lite up -d --build
 # وDEPLOYMENT_PROFILE=enterprise-full في عملية Compose؛ الإنتاج يستخدم realm-prod.json.
 KEYCLOAK_REALM_FILE=realm-dev.json DEPLOYMENT_PROFILE=enterprise-full \\
   docker compose --env-file infra/.env --profile enterprise-full up -d --build
-# air-gapped-gpu يتطلب NVIDIA GPU وأوزاناً في ./models
-docker compose --env-file infra/.env --profile air-gapped-gpu up -d --build
+# gpu-local يتطلب NVIDIA GPU وأوزاناً في ./models؛ لا يدخل GPU ضمن enterprise-full
+docker compose --env-file infra/.env --profile gpu-local up -d
 ```
 
 ## 4. حالة المراحل

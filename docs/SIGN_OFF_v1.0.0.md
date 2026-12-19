@@ -58,7 +58,7 @@
 
 ### WP-5 — التتبّع والنشر
 - `observability/tracing.py`: Langfuse **معطّل** ما لم يوجد مفتاحان؛ تنظيف PII والأسرار قبل أي إرسال؛ فشل التتبّع **لا يُسقط** أي طلب (مُختبر).
-- `docker-compose.yml` بثلاثة أوضاع (`sovereign-lite` 4 خدمات / `enterprise-full` 6 / `air-gapped-gpu` 7)، شبكة `internal: true` = صفر خروج، وvLLM بلا منافذ مضيف و`HF_HUB_OFFLINE=1`.
+- **تحديث معمارية WP-3 (2026-12-19):** profiles الحالية هي `sovereign-lite` (4 خدمات)، `enterprise-full` (7 خدمات CPU)، و`gpu-local` (5 خدمات تتضمن vLLM)؛ `internal: true` هو الافتراضي، وvLLM بلا منافذ مضيف مع `HF_HUB_OFFLINE=1`. لا تُستخدم تسمية GPU القديمة في التشغيل الحالي.
 - `scripts/local_quickstart.sh`: `infra/.env` تفاعلي بصلاحيات 600 ومفاتيح مولَّدة، قاعدة البيانات والترحيلات والبذور، تشغيل الـ API، **فحص `/healthz` و`/v1/admin/providers` وCORS فعلي**، ثم طبع العناوين وأمر `golden-live`.
 - `docs/LOCAL_RUNBOOK.md` بالعربية: مع/بدون Docker، جدول متغيرات، واستكشاف أعطال.
 

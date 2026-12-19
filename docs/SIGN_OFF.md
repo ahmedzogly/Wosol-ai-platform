@@ -10,7 +10,7 @@
 | # | البند (من الخطة الأصلية) | الحالة | الدليل القابل للتشغيل |
 | :-: | :--- | :-: | :--- |
 | 1 | رفض توجيه طلب `air_gapped` إلى مزوّد سحابي + تسجيله | ✅ | `gateway/policy.select_provider` → `NO_ELIGIBLE_PROVIDER` · `route.denied` في سجل التدقيق · 12 اختبار |
-| 2 | المنصة تعمل كاملة في وضع `air-gapped-gpu` بلا إنترنت | 🟡 جاهز للتشغيل | `docker compose --env-file infra/.env --profile air-gapped-gpu up -d` + `security/zero_egress.py` (شغّلناه: يرصد `EGRESS_DETECTED` في بيئة الإنترنت = الأداة تعمل) |
+| 2 | المنصة تعمل في وضع `gpu-local` معزولاً عن egress | 🟡 جاهز للتشغيل | `docker compose --env-file infra/.env --profile gpu-local up -d` + `security/zero_egress.py` (فحص البيئة المضيفة يرصد الخروج المتاح خارج Docker) |
 | 3 | إضافة مزوّد OpenAI-Compatible وتفعيله في < دقيقتين بلا إعادة تشغيل | ✅ | لوحة التحكم → «إضافة واختبار» → `POST /v1/admin/providers` + `POST /providers/{id}/test` (اكتشاف عبر `/v1/models`) |
 | 4 | عزل الصلاحيات: إدارة (أ) لا تسترجع مستندات (ب) | ✅ | `rag/acl.derive_tags` + فلتر Qdrant/SQL داخل الاستعلام · اختبار اختراق E2E + 4 اختبارات ACL · Golden Set `acl_leakage_cases = 0` |
 | 5 | دقة العربية والاسترجاع ≥ 85% وحسابات 100% | ✅ | Golden Set: `retrieval_hit_rate = 100%`, `numeric_grounding = 100%`, `calc_accuracy = 100%` (50 سؤالاً) |

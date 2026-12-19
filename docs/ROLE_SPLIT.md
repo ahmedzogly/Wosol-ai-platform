@@ -66,10 +66,10 @@
 - **الحالة:** ✅ العقود مُصدرة (v1.0) — انظر `contracts/`.
 
 ### 🛡️ Agent 01 — Infra & DevSecOps
-- **المهمة الواحدة القابلة للقياس:** تشغيل المنصة بالكامل في وضع `air-gapped-gpu` بأمر واحد.
+- **المهمة الواحدة القابلة للقياس:** تشغيل المنصة في `enterprise-full` على CPU، مع عزل vLLM وLocal GPU OCR/Reranker في `gpu-local`.
 - **نطاق الملكية:** `/infra`, `docker-compose.yml`, `nginx/`, `keycloak/`, `scripts/offline_bundle.sh`.
-- **المخرجات:** Compose بملفين شخصيين (`sovereign-cloud` / `air-gapped-gpu`) · Nginx TLS 1.3 + Rate limit لكل مستأجر · Realm جاهز لـ Keycloak بـ `tenant_id`/`department_id`/`roles` في الـ JWT · سكربت تصدير الصور والنماذج.
-- **معايير القبول:** `docker compose --env-file infra/.env --profile air-gapped-gpu up -d` ينجح من صفر · تقرير Zero-Egress (لا DNS خارجي، لا egress rules، صور مُثبّتة بـ digest) · لا أسرار في ملفات Compose (تُقرأ من `infra/.env` / Vault).
+- **المخرجات:** Compose profiles `sovereign-lite` / `enterprise-full` / `gpu-local`، egress اختياري بسياسة مضيف، Nginx TLS 1.3 + rate limit، Realm Keycloak ونسخ صور/نماذج.
+- **معايير القبول:** `enterprise-full` يقلع على CPU؛ `gpu-local` منفصل؛ air-gapped بلا DNS أو خروج، وشبكة egress المقيدة لا تسمح إلا بالقائمة المعتمدة على TCP/443؛ لا أسرار في Compose.
 - **يعتمد على:** لا شيء (يبدأ فوراً بالتوازي مع 02) · **يعطّل:** 03, 04, 05.
 - **الخطر الأعلى:** تسرّب شبكي عبر DNS أو telemetry في صورة أساس — يُعالج بـ `security/zero_egress.py`.
 

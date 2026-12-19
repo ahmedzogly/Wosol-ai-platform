@@ -86,11 +86,12 @@ class PgVectorStore:
                 # 1024 فقط يُكتب في العمود chunks.embedding؛ بقية الأبعاد في جدولها
                 vec = _pg_vector(c.embedding) if (c.embedding is not None and dim == 1024) else None
                 own_vec = _pg_vector(c.embedding) if (c.embedding is not None and dim != 1024) else None
-                if vec is not None and len(c.embedding) != (collection.embedding_dim if collection else len(c.embedding)):
+                if vec is not None and c.embedding is not None and len(c.embedding) != (
+                        collection.embedding_dim if collection else len(c.embedding)):
                     raise EmbeddingModelMismatch(
                         "vector length differs from the collection dimension",
                         expected=("", collection.embedding_dim if collection else -1),
-                        got=(c.embedding_model_id, len(c.embedding)),
+                        got=(c.embedding_model_id, len(c.embedding or [])),
                     )
                 cur.execute("""
                     INSERT INTO chunks (document_id, tenant_id, ordinal, page, section_path,
@@ -114,6 +115,50 @@ class PgVectorStore:
             return len(chunks)
 
     # ------------------------------------------------------------ search
+    def has_acl_visible_chunks(self, *, acl: AclFilter, index: IndexSpec) -> bool:
+        """Check ACL and lifecycle eligibility in PostgreSQL before any model call."""
+        if not acl.allowed_tags:
+            return False
+        with self.f.connection() as conn, conn.cursor() as cur:
+            cur.execute("""
+                SELECT EXISTS (
+                    SELECT 1 FROM chunks c JOIN documents d ON d.id = c.document_id
+                    WHERE c.tenant_id = %s AND d.collection_id = %s AND d.status = 'indexed'
+                      AND d.lifecycle = 'active'
+                      AND (d.effective_date IS NULL OR d.effective_date <= CURRENT_DATE)
+                      AND c.acl_tags && %s::text[]
+                ) AS found""", (acl.tenant_id, index.collection_id, list(acl.allowed_tags)))
+            return bool(cur.fetchone()["found"])
+
+    def has_searchable_chunks(self, *, acl: AclFilter, index: IndexSpec,
+                              model_id: str) -> bool:
+        """Check that an ACL-visible row has a vector in this exact index."""
+        if not acl.allowed_tags:
+            return False
+        dim = index.embedding_dim
+        if dim == 1024:
+            vector_join = ""
+            vector_expr = "c.embedding"
+            model_params: tuple[str, ...] = ()
+        else:
+            vector_join = (f"JOIN chunks_{dim} v ON v.chunk_id = c.id "
+                           "AND v.embedding_model_id = %s")
+            vector_expr = "v.embedding"
+            model_params = (model_id,)
+        query = f"""
+            SELECT EXISTS (
+                SELECT 1 FROM chunks c JOIN documents d ON d.id = c.document_id
+                {vector_join}
+                WHERE c.tenant_id = %s AND d.collection_id = %s AND d.status = 'indexed'
+                  AND d.lifecycle = 'active'
+                  AND (d.effective_date IS NULL OR d.effective_date <= CURRENT_DATE)
+                  AND c.acl_tags && %s::text[] AND {vector_expr} IS NOT NULL
+            ) AS found"""
+        with self.f.connection() as conn, conn.cursor() as cur:
+            cur.execute(query, (*model_params, acl.tenant_id, index.collection_id,
+                                list(acl.allowed_tags)))
+            return bool(cur.fetchone()["found"])
+
     def search(self, *, query_vector: Sequence[float], query_text: str, acl: AclFilter,
                top_k: int = 8, index: IndexSpec | None = None, model_id: str | None = None,
                include_superseded: bool = False) -> list[ScoredChunk]:
@@ -124,14 +169,14 @@ class PgVectorStore:
 
         dim = index.embedding_dim if index is not None else len(query_vector)
         if dim == 1024:
-            vec_src = ("JOIN chunks c ON c.id = c.id "
-                       "WHERE c.embedding IS NOT NULL AND TRUE")
             vec_expr, vec_join = "c.embedding", ""
         else:
             vec_join = ("LEFT JOIN chunks_%d v ON v.chunk_id = c.id "
                         "AND v.embedding_model_id = %%(model)s" % dim)
             vec_expr = "v.embedding"
-        lifecycle_filter = "" if include_superseded else "AND d.lifecycle = 'active'"
+        lifecycle_filter = ("" if include_superseded else
+                            "AND d.lifecycle = 'active' "
+                            "AND (d.effective_date IS NULL OR d.effective_date <= CURRENT_DATE)")
         if dim == 1024:
             vec_join = ""
         dense_sql = f"""
@@ -178,7 +223,8 @@ class PgVectorStore:
             merged[r["chunk_id"]] = ScoredChunk(
                 chunk_id=str(r["chunk_id"]), document_id=str(r["document_id"]),
                 filename=r["filename"], page=r["page"], section_path=r["section_path"],
-                snippet=(r["content"] or "")[:280], dense_score=float(r["dense_score"]), sparse_score=0.0)
+                snippet=(r["content"] or "")[:280], dense_score=float(r["dense_score"]), sparse_score=0.0,
+                acl_tags=tuple(r["acl_tags"] or ()))
         for r in sparse_rows:
             key = str(r["chunk_id"])
             if key in merged:
@@ -188,7 +234,7 @@ class PgVectorStore:
                     chunk_id=key, document_id=str(r["document_id"]), filename=r["filename"],
                     page=r["page"], section_path=r["section_path"],
                     snippet=(r["content"] or "")[:280], dense_score=0.0,
-                    sparse_score=float(r["sparse_score"]))
+                    sparse_score=float(r["sparse_score"]), acl_tags=tuple(r["acl_tags"] or ()))
 
         # دمج مرجّح: 0.65 متجهي + 0.35 نصي
         ranked = sorted(merged.values(), key=lambda s: 0.65 * s.dense_score + 0.35 * s.sparse_score,

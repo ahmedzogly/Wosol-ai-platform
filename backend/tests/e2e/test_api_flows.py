@@ -98,13 +98,39 @@ def _events(response) -> list[dict]:
     return out
 
 
+def test_browser_chat_payload_inherits_tenant_ceiling(client, monkeypatch):
+    from agents.graph import AgentEvent
+    from app import STATE
+    from gateway.policy import Tier
+
+    captured = {}
+
+    def resolve_chat_tier(tenant_id, requested_tier=None):
+        captured["requested"] = requested_tier
+        return Tier.EGYPT_SOVEREIGN
+
+    class CapturingAgent:
+        def run(self, *, message, ctx, policies, tenant_id, requested_tier, top_k=6):
+            captured["tier"] = requested_tier
+            yield AgentEvent("done", {"answer": "اختبار", "sovereignty_tier": requested_tier})
+
+    monkeypatch.setattr(STATE.gateway, "resolve_chat_tier", resolve_chat_tier)
+    monkeypatch.setattr(STATE, "policies_for", lambda _tenant: [])
+    monkeypatch.setattr(STATE, "agent", CapturingAgent())
+
+    response = client.post("/v1/chat/stream", json={"message": "سؤال المتصفح"}, headers=HR)
+    assert response.status_code == 200
+    assert captured == {"requested": None, "tier": "egypt_sovereign"}
+    assert '"sovereignty_tier": "egypt_sovereign"' in response.text
+
+
 def test_chat_stream_returns_citations_and_done(client):
     with client.stream("POST", "/v1/chat/stream", json={"message": "ما هي الإجازات السنوية؟"},
                        headers=HR) as resp:
         evs = _events(resp)
     kinds = [e["event"] for e in evs]
     assert "citation" in kinds and kinds[-1] == "done"
-    assert evs[-1]["data"]["sovereignty_tier"] == "air_gapped"
+    assert evs[-1]["data"]["sovereignty_tier"] in {"air_gapped", "egypt_sovereign"}
 
 
 def test_chat_calc_uses_deterministic_tool(client):

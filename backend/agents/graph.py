@@ -122,6 +122,10 @@ def _extract_expression(text: str) -> str | None:
 
 
 # ------------------------------------------------------------------ التدفّق
+class NumericVerificationError(RuntimeError):
+    code = "NUMERIC_VERIFICATION_FAILED"
+
+
 @dataclass
 class NarrativeOutcome:
     text: str
@@ -129,7 +133,7 @@ class NarrativeOutcome:
     verified: bool
     fallback_used: bool
     violations: list[str] = field(default_factory=list)
-    mode: str = "llm"          # llm | deterministic_fallback
+    mode: str = "llm"
 
 
 @dataclass
@@ -159,67 +163,40 @@ class SovereignAgent:
         self.verifier = verifier or NumericVerifier()
 
     # ------------------------------------------------------------------
-    # دورة السرد المحمية: توليد → فحص أرقام → إعادة واحدة → سقوط آمن
+    # دورة السرد المحمية: استدعاء واحد → فحص أرقام → رفض صريح عند المخالفة
     # ------------------------------------------------------------------
     def compose(self, *, message: str, p: "AgentPlan", hits: Sequence[Any],
-                tool_values: dict[str, str], tenant_id: str, requested_tier: str,
-                simulated_answer: str | None = None) -> NarrativeOutcome:
-        """ينتج النص النهائي بضمان: صفر رقم غير مسند.
-
-        • `simulated_answer` للاختبارات (نموذج مُحاكى يُدخل رقماً وهمياً).
-        • إعادة توليد **مرة واحدة فقط** مع حقن الرقم المخالف.
-        • عند التكرار: سقوط حتمي (قالب آمن) + حدث `guardrail.numeric_fallback`.
-        """
+                tool_values: dict[str, str], tenant_id: str, requested_tier: str) -> NarrativeOutcome:
+        """Validate one generated answer; reject it rather than issue a second model call."""
         context_blocks = [f"{getattr(h, 'filename', 'مستند')} ص{getattr(h, 'page', '?')}: "
                           f"{getattr(h, 'snippet', '')}" for h in hits]
-        allowed_tools = list(tool_values.values())
+        if self.narrator is None:
+            raise RuntimeError("لا يوجد مزوّد سرد مهيأ؛ رُفض إنشاء إجابة بديلة")
 
-        attempts = 0
-        violations: list[str] = []
-        correction = ""
-        while attempts < 2:
-            attempts += 1
-            if simulated_answer is not None:
-                text = simulated_answer if attempts == 1 else simulated_answer
-                if attempts == 2 and violations:
-                    # النموذج المحاكى "يستجيب" للتصحيح في المحاولة الثانية
-                    text = simulated_answer.replace(violations[0].split(" ")[0], tool_values.get("calc", ""))
-            elif self.narrator is not None:
-                text = self.narrator.narrate(
-                    message=message, context_blocks=context_blocks,
-                    tool_values=tool_values, task_profile=p.task_profile,
-                    tenant_id=tenant_id, requested_tier=requested_tier,
-                    correction=correction)
-                if not (text or "").strip():
-                    # النموذج لم يُرجع نصاً (مزوّد معطّل/استجابة فارغة) ⇒ مُركّب حتمي
-                    text = self._compose_answer(message, p, self._primary_value(tool_values), hits)
-            else:
-                text = self._compose_answer(message, p, self._primary_value(tool_values), hits)
+        text = self.narrator.narrate(
+            message=message, context_blocks=context_blocks,
+            tool_values=tool_values, task_profile=p.task_profile,
+            tenant_id=tenant_id, requested_tier=requested_tier,
+            correction="")
+        if not (text or "").strip():
+            raise RuntimeError("لم يُرجع المزوّد نصاً؛ رُفض تركيب إجابة بديلة صامتة")
 
-            result = self.verifier.verify(
-                text, tool_outputs=allowed_tools,
-                retrieved_chunks=[getattr(h, "snippet", "") or "" for h in hits],
-            )
-            if result.ok:
-                return NarrativeOutcome(text=text, attempts=attempts, verified=True,
-                                        fallback_used=False, mode="llm" if self.narrator else "deterministic")
+        result = self.verifier.verify(
+            text, tool_outputs=list(tool_values.values()),
+            retrieved_chunks=[getattr(h, "snippet", "") or "" for h in hits],
+        )
+        if result.ok:
+            return NarrativeOutcome(text=text, attempts=1, verified=True,
+                                    fallback_used=False, mode="llm")
 
-            violations = [t.raw for t in result.violations]
-            correction = (
-                "أعد الصياغة دون أي رقم غير مسند. الأرقام المخالفة: "
-                + ", ".join(violations)
-                + ". استخدم فقط الأرقام الواردة في المقاطع أو في مخرجات الأدوات."
-            )
-            self._audit(tenant_id, "guardrail.numeric_violation",
-                        {"violations": violations, "attempt": attempts})
-
-        # السقوط الآمن: قالب حتمي بلا أي رقم غير مسند
-        safe = self._compose_answer(message, p, self._primary_value(tool_values), hits)
-        self._audit(tenant_id, "guardrail.numeric_fallback",
-                    {"violations": violations, "attempts": attempts})
-        return NarrativeOutcome(text=safe, attempts=attempts, verified=False,
-                                fallback_used=True, violations=violations,
-                                mode="deterministic_fallback")
+        violations = [token.raw for token in result.violations]
+        self._audit(tenant_id, "guardrail.numeric_violation",
+                    {"violations": violations, "attempt": 1})
+        self._audit(tenant_id, "guardrail.numeric_rejected",
+                    {"violations": violations, "attempts": 1,
+                     "reason_code": NumericVerificationError.code})
+        raise NumericVerificationError(
+            "لم تجتز الإجابة التحقق الرقمي بعد استدعاء واحد؛ رُفض إرسالها.")
 
     # الترجمة إلى رسائل للمزوّد — النص فقط، بلا PII، بلا أرقام محسوبة
     def _messages(self, message: str, hits: Sequence[Any], tool_value: str | None) -> list[dict[str, str]]:
@@ -250,7 +227,19 @@ class SovereignAgent:
         hits: list[Any] = []
         if p.needs_retrieval and self.retriever is not None:
             yield AgentEvent("tool_call", {"tool": "retrieval", "query": message, "top_k": top_k})
-            hits = list(self.retriever.search(message, ctx=ctx, policies=policies, top_k=top_k))
+            try:
+                hits = list(self.retriever.search(message, ctx=ctx, policies=policies, top_k=top_k))
+            except Exception as exc:  # noqa: BLE001 - يسجل ثم يفشل الطلب صراحة
+                model_name = getattr(getattr(self.retriever, "embedder", None), "model_id", None)
+                self._audit(tenant_id, "chat.retrieval_failed", {
+                    "intent": p.intent, "reason_code": "RETRIEVAL_FAILED",
+                    "reason": f"{type(exc).__name__}: {exc}",
+                    "policy_applied": "pre_retrieval_acl", "model_name": model_name,
+                    "requested_tier": requested_tier,
+                }, model_name=model_name, sovereignty_tier=requested_tier)
+                yield AgentEvent("error", {"code": "RETRIEVAL_FAILED",
+                                            "message": "تعذّر الوصول إلى المستندات الآن. حاول لاحقاً."})
+                return
             yield AgentEvent("tool_result", {"tool": "retrieval", "count": len(hits)})
             for i, h in enumerate(hits, start=1):
                 yield AgentEvent("citation", {
@@ -259,6 +248,7 @@ class SovereignAgent:
                     "filename": getattr(h, "filename", None),
                     "page": getattr(h, "page", None),
                     "snippet": getattr(h, "snippet", ""),
+                    "acl_tags": list(getattr(h, "acl_tags", ()) or ()),
                     "score": round(float(getattr(h, "score", 0.0)), 4),
                 })
 
@@ -272,79 +262,88 @@ class SovereignAgent:
                                                  "engine": result.engine, "elapsed_ms": result.elapsed_ms})
             except CalcError as exc:
                 yield AgentEvent("tool_result", {"tool": "calc", "error": str(exc)})
+                self._audit(tenant_id, "chat.calc_failed", {
+                    "intent": p.intent, "reason_code": "CALC_REJECTED",
+                    "reason": str(exc), "policy_applied": "decimal_ast_calculator",
+                })
+                yield AgentEvent("error", {
+                    "code": "CALC_REJECTED", "message": f"رُفض التعبير الحسابي: {exc}",
+                })
+                return
 
         if p.needs_retrieval and not hits:
-            answer = "لا توجد معلومة كافية في المستندات المتاحة للإجابة على هذا السؤال."
-            yield AgentEvent("token", {"text": answer})
-            self._audit(tenant_id, "chat.no_context", {"intent": p.intent})
-            yield AgentEvent("done", {"answer": answer, "intent": p.intent,
-                                      "elapsed_ms": int((time.time() - started) * 1000)})
+            reason = "لم تُرجع فلاتر ACL السابقة للاسترجاع أي مستند صالح لهذا المستخدم"
+            self._audit(tenant_id, "chat.no_context.pre_retrieval_acl", {
+                "intent": p.intent, "reason_code": "NO_CONTEXT", "reason": reason,
+                "policy_applied": "pre_retrieval_acl", "model_name": None,
+                "requested_tier": requested_tier,
+            }, sovereignty_tier=requested_tier)
+            yield AgentEvent("error", {
+                "code": "NO_CONTEXT",
+                "message": "لا توجد مستندات مسموح بها وكافية للإجابة عن هذا السؤال.",
+            })
             return
 
-        out = self.gateway.complete(
-            task_profile=p.task_profile, messages=self._messages(message, hits, tool_value),
-            requested_tier=requested_tier, tenant_id=tenant_id, max_tokens=700,
-        )
-        outcome = self.compose(message=message, p=p, hits=hits,
-                               tool_values={"calc": tool_value} if tool_value else {},
-                               tenant_id=tenant_id, requested_tier=requested_tier)
+        if self.narrator is not None and hasattr(self.narrator, "last_cost_egp"):
+            self.narrator.last_cost_egp = 0.0
+            for attr in ("last_provider_id", "last_provider_slug", "last_sovereignty_tier",
+                         "last_model_name"):
+                if hasattr(self.narrator, attr):
+                    setattr(self.narrator, attr, None)
+
+        try:
+            outcome = self.compose(message=message, p=p, hits=hits,
+                                   tool_values={"calc": tool_value} if tool_value else {},
+                                   tenant_id=tenant_id, requested_tier=requested_tier)
+        except Exception as exc:  # noqa: BLE001 - البوابة تسجل خطأ المزوّد بالتفصيل
+            error_code = getattr(exc, "code", type(exc).__name__).upper()
+            self._audit(tenant_id, f"chat.failed:{error_code}", {
+                "intent": p.intent, "reason_code": error_code,
+                "reason": f"{type(exc).__name__}: {exc}",
+                "policy_applied": "sovereign_gateway", "requested_tier": requested_tier,
+            }, model_name=getattr(self.narrator, "last_model_name", None),
+                provider_id=getattr(self.narrator, "last_provider_id", None),
+                sovereignty_tier=(getattr(self.narrator, "last_sovereignty_tier", None)
+                                  or requested_tier))
+            error_messages = {
+                "NO_ELIGIBLE_PROVIDER": "لا يوجد مزوّد مؤهّل ضمن مستوى السيادة المطلوب.",
+                "EGRESS_MODE_BLOCKED": "رفضت سياسة الخروج الاتصال بهذا المزوّد.",
+                "TENANT_TIER_BLOCKED": "مستوى المزوّد يتجاوز الحد السيادي للمستأجر.",
+                "TENANT_NOT_FOUND": "المستأجر غير موجود أو غير مفعّل في قاعدة البيانات.",
+                "BUDGET_EXCEEDED": "أُوقف الطلب لأن الميزانية الشهرية ستبلغ سقفها.",
+                NumericVerificationError.code: str(exc),
+            }
+            error_message = error_messages.get(
+                error_code, "تعذّر إكمال الإجابة الآن. حاول لاحقاً أو تواصل مع مسؤول النظام.")
+            yield AgentEvent("error", {"code": error_code, "message": error_message})
+            return
         answer = outcome.text
-        if outcome.fallback_used:
-            yield AgentEvent("tool_result", {"tool": "numeric_guard",
-                                             "action": "deterministic_fallback",
-                                             "violations": outcome.violations})
+        cost_egp = float(getattr(self.narrator, "last_cost_egp", 0.0) or 0.0) if self.narrator is not None else 0.0
+        provider_id = getattr(self.narrator, "last_provider_id", None) if self.narrator is not None else None
+        provider_slug = getattr(self.narrator, "last_provider_slug", None) if self.narrator is not None else None
+        sovereignty_tier = (
+            getattr(self.narrator, "last_sovereignty_tier", None) if self.narrator is not None else None
+        ) or requested_tier
+
         yield AgentEvent("token", {"text": answer})
-        self._audit(tenant_id, "chat.completion", {
-            "intent": p.intent, "hits": len(hits), "cost_egp": out.get("cost_egp", 0),
-            "provider_id": out.get("provider_id"), "pii": summarize_hits(find_pii(message)),
+        self._audit(tenant_id, "chat.turn.completed", {
+            "intent": p.intent, "hits": len(hits), "cost_egp": cost_egp,
+            "provider_id": provider_id, "pii": summarize_hits(find_pii(message)),
         })
         yield AgentEvent("done", {
             "answer": answer, "intent": p.intent, "citations": len(hits),
             "numeric_verified": outcome.verified, "fallback_used": outcome.fallback_used,
-            "cost_egp": out.get("cost_egp", 0), "provider": out.get("provider_slug"),
-            "sovereignty_tier": out.get("sovereignty_tier"),
+            "cost_egp": cost_egp, "provider": provider_slug,
+            "sovereignty_tier": sovereignty_tier,
             "elapsed_ms": int((time.time() - started) * 1000),
         })
 
-    # ------------------------------------------------------------------
-    @staticmethod
-    def _primary_value(tool_values: dict[str, str]) -> str | None:
-        """القيمة الرئيسية: calc ثم net ثم آخر مخرج أداة (لا تُسقط نتائج غير مسمّاة calc)."""
-        if not tool_values:
-            return None
-        for key in ("calc", "net", "capped", "amount"):
-            if key in tool_values:
-                return tool_values[key]
-        return list(tool_values.values())[-1]
 
-    def _compose_answer(self, message: str, p: AgentPlan, tool_value: str | None, hits: Sequence[Any]) -> str:
-        """صياغة حتمية أولية (Deterministic composer).
-
-        في الإنتاج: نص النموذج يُدمج هنا، مع **استبدال** أي رقم يخالفه ناتج الأداة.
-        الآن: نبني نصاً من الأدلة والأرقام المحسوبة فقط — لا اختراع.
-        """
-        parts: list[str] = []
-        if tool_value is not None:
-            # لغة تنفيذية: القيمة تُعرض كنتيجة، لا كـ"أداة حتمية/Decimal"
-            parts.append(f"القيمة المحسوبة: {tool_value}")
-        if hits:
-            # لا نكتب عدد المصادر كرقم: أي رقم في النص يجب أن يكون مسنداً،
-            # والعدد ليس ادعاءً من المستند. مراجع الاستشهاد [n] مستثناة من الفحص.
-            # نعرض مقتطفاً حرفياً من كل مصدر مع الاستشهاد [n] ليبقى الجواب مفيداً.
-            parts.append("المستندات ذات الصلة:")
-            for i, h in enumerate(hits, start=1):
-                snippet = " ".join(str(getattr(h, "snippet", "") or "").split())
-                label = getattr(h, "filename", "مستند")
-                page = getattr(h, "page", None)
-                ref = f"{label}، ص{page}" if page not in (None, "") else label
-                if len(snippet) > 240:
-                    snippet = snippet[:240].rstrip() + "…"
-                parts.append(f"[{i}] {ref}: {snippet}" if snippet else f"[{i}] {ref}")
-        if not parts:
-            return "لا توجد معلومات كافية في المستندات المتاحة."
-        return "\n".join(parts)
-
-    def _audit(self, tenant_id: str, action: str, payload: dict[str, Any]) -> None:
-        """يكتب سجلاً **بصمةً فقط** (لا محتوى محادثة) في سجل التدقيق."""
+    def _audit(self, tenant_id: str, action: str, payload: dict[str, Any], *,
+               model_name: str | None = None, sovereignty_tier: str | None = None,
+               provider_id: str | None = None, cost_egp: float = 0.0) -> None:
+        """يكتب بصمة البيانات الوصفية فقط، مع النموذج/السيادة عند توفرهما."""
         if self.audit is not None:
-            self.audit.append(action=action, tenant_id=tenant_id, payload_digest=payload_digest(payload))
+            self.audit.append(action=action, tenant_id=tenant_id, provider_id=provider_id,
+                              model_name=model_name, sovereignty_tier=sovereignty_tier,
+                              cost_egp=cost_egp, payload_digest=payload_digest(payload))

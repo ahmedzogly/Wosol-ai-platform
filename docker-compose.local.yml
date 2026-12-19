@@ -1,0 +1,23 @@
+#/docker-compose.local.yml - شبكة الوصول المضيف والمنافذ المحلية
+# هذا الملف ينقل إليه تعريفات الشبكة والمنافذ المحلية
+# لتشغيلها: docker compose -f docker-compose.yml -f docker-compose.local.yml --profile sovereign-lite up -d
+
+networks:
+  host-access:
+    driver: bridge
+    internal: false
+
+services:
+  api:
+    ports:
+      - "127.0.0.1:${API_HOST_PORT:-8420}:8420"
+    networks:
+      - internal
+      - host-access
+
+  frontend:
+    ports:
+      - "127.0.0.1:${PUBLIC_PORT:-8080}:80"
+    networks:
+      - internal
+      - host-access

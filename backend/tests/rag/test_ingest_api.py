@@ -69,6 +69,13 @@ def test_csv_extracts_table_and_blocks_formula_injection():
     assert out.tables[0][2][0].startswith("'=")     # أُبطلت الصيغة
 
 
+def test_csv_cp1256_is_decoded_without_replacement_characters():
+    data = "البند,القيمة\nإيرادات,2000000\nالإجراءات,تقديم الطلب ومواعيد الصرف والاستحقاقات السنوية\n".encode("cp1256")
+    out = extract(data, "قديم.csv")
+    assert "إيرادات" in out.text
+    assert "�" not in out.text
+
+
 def test_docx_paragraphs_and_tables():
     out = extract(_docx_bytes(), "عقد.docx")
     assert "12,500,000" in out.text

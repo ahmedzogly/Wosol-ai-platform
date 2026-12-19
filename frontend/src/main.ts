@@ -1,7 +1,8 @@
 import "./styles.css";
 import {
-  ApiError, ROLES, api, getRole, setRole,
-  type AuditEntry, type ChatDone, type HitlRequest, type Provider, type SearchHit,
+  ApiError, ROLES, api, setAccessToken, setDemoAuthEnabled, setRole,
+  type AuditEntry, type ChatDone, type HitlRequest, type IndexedDocument, type ModelRoute,
+  type Provider, type SearchHit,
 } from "./api";
 
 /* --------------------------------- أدوات --------------------------------- */
@@ -17,23 +18,87 @@ const esc = (value: unknown): string =>
     ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch] as string));
 const num = (value: number | string, digits = 2): string =>
   Number(value || 0).toLocaleString("ar-EG", { minimumFractionDigits: digits, maximumFractionDigits: digits });
+const egp = (value: number | string): string => {
+  const amount = Number(value || 0);
+  const subPiaster = amount !== 0 && Math.abs(amount) < 0.01;
+  return amount.toLocaleString("ar-EG", {
+    minimumFractionDigits: subPiaster ? 4 : 2,
+    maximumFractionDigits: subPiaster ? 6 : 2,
+  });
+};
 
 let toastTimer = 0;
-function toast(message: string): void {
-  let node = document.querySelector(".toast") as HTMLElement | null;
-  if (!node) { node = el("div", { className: "toast" }); document.body.appendChild(node); }
-  node.textContent = message;
+let editingProviderId: string | null = null;
+function toast(message: string, models: string[] = [], durationMs = 3000): void {
   window.clearTimeout(toastTimer);
-  toastTimer = window.setTimeout(() => node?.remove(), 3000);
+  document.querySelector(".toast")?.remove();
+
+  const node = document.createElement("section");
+  node.className = "toast";
+  node.setAttribute("role", "status");
+  node.setAttribute("aria-live", "polite");
+  const header = document.createElement("div");
+  header.className = "toast-header";
+  const title = document.createElement("span");
+  title.className = "toast-title";
+  title.textContent = message;
+  const close = document.createElement("button");
+  close.className = "toast-close";
+  close.type = "button";
+  close.setAttribute("aria-label", "إغلاق الإشعار");
+  close.textContent = "×";
+  close.addEventListener("click", () => {
+    window.clearTimeout(toastTimer);
+    node.remove();
+  });
+  header.append(title, close);
+  node.appendChild(header);
+
+  if (models.length) {
+    const list = document.createElement("ul");
+    list.className = "toast-models";
+    models.slice(0, 3).forEach((name) => {
+      const item = document.createElement("li");
+      item.textContent = name;
+      list.appendChild(item);
+    });
+    if (models.length > 3) {
+      const remaining = document.createElement("li");
+      remaining.className = "toast-models-more";
+      remaining.textContent = `+ ${models.length - 3} أخرى`;
+      list.appendChild(remaining);
+    }
+    node.appendChild(list);
+  }
+  document.body.appendChild(node);
+  toastTimer = window.setTimeout(() => node.remove(), durationMs);
 }
 function fail(error: unknown): void {
   toast(error instanceof ApiError ? error.message : "تعذّر إتمام العملية");
 }
+function uploadErrorMessage(error: unknown): string {
+  if (error instanceof ApiError && error.message === "x-demo-user is required in explicit demo-auth mode") {
+    return "يرجى اختيار هوية العرض المحلي من القائمة العلوية أولاً";
+  }
+  return error instanceof ApiError ? error.message : "تعذّر رفع المستند؛ حاول مرة أخرى";
+}
 
 /* ------------------------------- الهوية والتبويب -------------------------- */
-$("#role-select").innerHTML = ROLES.map((r) => `<option value="${r.id}">${r.label}</option>`).join("");
+$("#role-select").innerHTML = `<option value="">اختر هوية العرض المحلي</option>` +
+  ROLES.map((r) => `<option value="${r.id}">${r.label}</option>`).join("");
 $("#role-select").addEventListener("change", (event) => {
+  clearChatSession();
   setRole((event.target as HTMLSelectElement).value);
+  void refreshAll();
+  void loadAdmin();
+});
+
+$("#auth-apply").addEventListener("click", () => {
+  const field = $<HTMLInputElement>("#auth-token");
+  clearChatSession();
+  setAccessToken(field.value);
+  field.value = "";
+  $("#auth-status").textContent = "حُفظ الرمز في ذاكرة الصفحة فقط.";
   void refreshAll();
   void loadAdmin();
 });
@@ -64,24 +129,59 @@ document.querySelectorAll<HTMLButtonElement>(".sidenav button").forEach((button)
 interface ChatTurn { role: "user" | "assistant"; text: string; done?: ChatDone; sources: SearchHit[] }
 
 const chatLog = $("#chat-log");
-let lastSources: SearchHit[] = [];
-let lastAnswer = "";
+let exportSources: SearchHit[] = [];
+let exportAnswer = "";
+let exportCostEgp = 0;
+let exportReady = false;
+let chatGeneration = 0;
+let identityGeneration = 0;
+let activeChatController: AbortController | null = null;
 
-const ADMIN_ROLES = new Set(["tenant_admin", "admin", "auditor"]);
+function setExportReady(ready: boolean): void {
+  exportReady = ready;
+  $<HTMLButtonElement>("#export-xlsx").disabled = !ready;
+  $<HTMLButtonElement>("#export-pdf").disabled = !ready;
+}
+
+function clearChatSession(): void {
+  chatGeneration += 1;
+  identityGeneration += 1;
+  activeChatController?.abort();
+  activeChatController = null;
+  chatLog.innerHTML = "";
+  $<HTMLTextAreaElement>("#chat-input").value = "";
+  exportSources = [];
+  exportAnswer = "";
+  exportCostEgp = 0;
+  setExportReady(false);
+  renderSources([]);
+  $("#documents-index").innerHTML = "<p class='empty'>جارٍ تحميل المستندات المتاحة...</p>";
+  $("#drawer").hidden = true;
+  $<HTMLButtonElement>("#chat-send").disabled = false;
+}
+
 
 function sourceCard(s: SearchHit, index: number): HTMLElement {
   const node = el("div", { className: "list-item" });
+  const aclTags = (s.acl_tags ?? []).map((tag) =>
+    `<span class="chip source-acl-tag">${esc(tag)}</span>`).join("");
   node.innerHTML = `
     <div class="row" style="justify-content:space-between">
       <b>${index}. ${esc(s.filename)}</b>
       <span class="chip">ص ${esc(s.page ?? "?")}</span>
     </div>
-    <p>${esc(s.snippet)}</p>`;
+    <p>${esc(s.snippet)}</p>
+    ${aclTags ? `<div class="source-acl-tags"><small>وسوم الإتاحة:</small>${aclTags}</div>` : ""}`;
   return node;
 }
 
+function formatCitationCount(count: number): string {
+  if (count === 1) return "مصدر واحد";
+  if (count === 2) return "مصدران";
+  return `${num(count, 0)} مصادر`;
+}
+
 function renderSources(sources: SearchHit[]): void {
-  lastSources = sources;
   const inline = $("#sources-inline");
   const drawerBody = $(".drawer-body");
   inline.innerHTML = "";
@@ -106,18 +206,23 @@ function renderTurn(turn: ChatTurn): HTMLElement {
 
 async function send(): Promise<void> {
   const input = $<HTMLTextAreaElement>("#chat-input");
+  const sendButton = $<HTMLButtonElement>("#chat-send");
   const message = input.value.trim();
-  if (!message) return;
+  if (!message || sendButton.disabled) return;
   input.value = "";
   renderTurn({ role: "user", text: message, sources: [] });
 
   const bubble = renderTurn({ role: "assistant", text: "" , sources: [] });
   let answer = "";
   const sources: SearchHit[] = [];
-  const sendButton = $<HTMLButtonElement>("#chat-send");
+  const generation = chatGeneration;
+  const controller = new AbortController();
+  activeChatController = controller;
   sendButton.disabled = true;
+  renderSources([]);
   try {
     await api.chatStream(message, (eventName, data) => {
+      if (generation !== chatGeneration) return;
       if (eventName === "token") {
         answer += String(data.text ?? "");
         bubble.textContent = answer;
@@ -127,27 +232,40 @@ async function send(): Promise<void> {
           filename: String(data.filename ?? ""), page: (data.page as number) ?? null,
           section_path: (data.section_path as string) ?? null,
           snippet: String(data.snippet ?? ""), score: Number(data.score ?? 0),
+          acl_tags: Array.isArray(data.acl_tags) ? data.acl_tags.map(String) : [],
         });
       } else if (eventName === "done") {
         const done = data as unknown as ChatDone;
-        lastAnswer = done.answer || answer;
-        bubble.textContent = lastAnswer;
+        const finalAnswer = done.answer || answer;
+        bubble.textContent = finalAnswer;
         renderSources(sources);
+        if (sources.length > 0 && finalAnswer.trim()) {
+          exportAnswer = finalAnswer;
+          exportSources = [...sources];
+          exportCostEgp = done.cost_egp;
+          setExportReady(true);
+        }
         const meta = el("div", { className: "meta" });
         meta.innerHTML = `
-          <span class="chip">${done.citations} مصدراً</span>
-          <span class="chip">${num(done.cost_egp, 2)} ج.م</span>
-          ${done.fallback_used ? `<span class="chip warn">إجابة مباشرة</span>` : ""}`;
+          <span class="chip">${formatCitationCount(done.citations)}</span>
+          <span class="chip">${egp(done.cost_egp)} ج.م</span>`;
         bubble.appendChild(meta);
         chatLog.scrollTop = chatLog.scrollHeight;
       } else if (eventName === "error") {
-        bubble.textContent = "تعذّر إكمال الطلب. حاول مرة أخرى.";
+        bubble.textContent = String(data.message ?? "تعذّر إكمال الإجابة الآن. حاول لاحقاً.");
+        renderSources([]);
       }
-    });
+    }, controller.signal);
   } catch {
-    bubble.textContent = "تعذّر الاتصال. تحقّق من تشغيل الخدمة.";
+    if (generation === chatGeneration) {
+      bubble.textContent = "تعذّر إكمال الإجابة الآن. حاول لاحقاً أو تواصل مع مسؤول النظام.";
+      renderSources([]);
+    }
   } finally {
-    sendButton.disabled = false;
+    if (generation === chatGeneration) {
+      activeChatController = null;
+      sendButton.disabled = false;
+    }
   }
 }
 
@@ -162,9 +280,10 @@ $("#drawer-close").addEventListener("click", () => { $("#drawer").hidden = true;
 
 /* -------------------------------- التصدير -------------------------------- */
 async function download(format: "xlsx" | "pdf"): Promise<void> {
-  if (!lastAnswer) { toast("اطرح سؤالاً أولاً حتى يكون هناك ما يُصدَّر"); return; }
+  if (!exportReady || !exportAnswer) return;
   try {
-    const blob = await api.exportReport(format, "تقرير موثّق", lastAnswer, lastSources);
+    const blob = await api.exportReport(
+      format, "تقرير موثّق", exportAnswer, exportSources, exportCostEgp);
     const url = URL.createObjectURL(blob);
     const link = el("a") as HTMLAnchorElement;
     link.href = url;
@@ -178,18 +297,88 @@ $("#export-xlsx").addEventListener("click", () => void download("xlsx"));
 $("#export-pdf").addEventListener("click", () => void download("pdf"));
 
 /* --------------------------------- الرفع --------------------------------- */
+const uploadDepartmentLabels: Record<string, string> = {
+  finance: "المالية (finance)", hr: "الموارد البشرية (hr)", legal: "القانونية (legal)",
+};
+const uploadDepartmentInputs = Array.from(
+  document.querySelectorAll<HTMLInputElement>('input[name="upload-tags"]'));
+function formatChunkCount(count: number): string {
+  if (count === 1) return "مقطع واحد";
+  if (count === 2) return "مقطعان";
+  return `${num(count, 0)} مقاطع`;
+}
+async function loadDocuments(): Promise<void> {
+  const container = $("#documents-index");
+  const generation = identityGeneration;
+  try {
+    const documents: IndexedDocument[] = await api.documents();
+    if (generation !== identityGeneration) return;
+    if (!documents.length) {
+      container.innerHTML = "<p class='empty'>لا توجد مستندات مفهرسة متاحة لهذه الهوية.</p>";
+      return;
+    }
+    container.innerHTML = `
+      <table class="compact-documents">
+        <thead><tr><th>اسم الملف</th><th>الأقسام</th><th>المقاطع</th><th>تاريخ السريان</th><th>الحالة</th></tr></thead>
+        <tbody>${documents.map((doc) => {
+          const departments = doc.departments
+            .map((code) => uploadDepartmentLabels[code] ?? code).join("، ") || "—";
+          const state = doc.status === "indexed" && doc.lifecycle === "active"
+            ? "مفهرس · نشط" : `${doc.status} · ${doc.lifecycle}`;
+          return `<tr>
+            <td>${esc(doc.filename)}</td>
+            <td>${esc(departments)}</td>
+            <td>${formatChunkCount(doc.chunks)}</td>
+            <td>${esc(doc.effective_date ?? "—")}</td>
+            <td>${esc(state)}</td>
+          </tr>`;
+        }).join("")}</tbody>
+      </table>`;
+  } catch {
+    if (generation === identityGeneration) {
+      container.innerHTML = "<p class='empty'>تعذّر تحميل المستندات المتاحة لهذه الهوية حالياً.</p>";
+    }
+  }
+}
+function selectedUploadDepartments(): string[] {
+  return uploadDepartmentInputs.filter((input) => input.checked).map((input) => input.value);
+}
+function renderUploadDepartmentSummary(): void {
+  const selected = selectedUploadDepartments();
+  $("#upload-tags-summary").textContent = selected.length
+    ? `الأقسام المختارة: ${selected.map((code) => uploadDepartmentLabels[code]).join("، ")}`
+    : "لم يُحدّد أي قسم";
+}
+uploadDepartmentInputs.forEach((input) => input.addEventListener("change", renderUploadDepartmentSummary));
+
 $("#upload-form").addEventListener("submit", async (event) => {
   event.preventDefault();
   const fileInput = $<HTMLInputElement>("#upload-file");
+  const status = $("#upload-result");
+  const setUploadStatus = (message: string, kind: "success" | "error") => {
+    status.textContent = message;
+    status.className = `upload-result ${kind}`;
+  };
+  status.textContent = "";
+  status.className = "upload-result";
   const file = fileInput.files?.[0];
-  if (!file) { toast("اختر ملفاً أولاً"); return; }
-  const tags = $<HTMLInputElement>("#upload-tags").value.trim();
-  if (!tags) { toast("حدّد القسم المسموح له بالاطلاع"); return; }
+  if (!file) { setUploadStatus("اختر ملفاً أولاً", "error"); return; }
+  const departments = selectedUploadDepartments();
+  if (!departments.length) {
+    setUploadStatus("اختر قسماً واحداً على الأقل قبل رفع المستند", "error");
+    return;
+  }
   try {
-    const result = await api.uploadDocument(file, tags, $<HTMLInputElement>("#upload-date").value);
-    toast(`تم رفع «${result.filename}»`);
+    const result = await api.uploadDocument(file, departments, $<HTMLInputElement>("#upload-date").value);
+    const labels = result.departments.map((code) => uploadDepartmentLabels[code] ?? code).join("، ");
+    setUploadStatus(`تم رفع «${result.filename}» وفهرسته (${formatChunkCount(result.chunks)}) للأقسام: ${labels}`, "success");
     fileInput.value = "";
-  } catch (error) { fail(error); }
+    uploadDepartmentInputs.forEach((input) => { input.checked = false; });
+    renderUploadDepartmentSummary();
+    await loadDocuments();
+  } catch (error) {
+    setUploadStatus(uploadErrorMessage(error), "error");
+  }
 });
 
 /* ---------------------------- اعتماد الإجراء ----------------------------- */
@@ -226,8 +415,11 @@ function renderHitl(items: HitlRequest[], canApprove: boolean): void {
 async function loadHitl(): Promise<void> {
   try {
     const items = await api.hitlList();
-    renderHitl(items, ADMIN_ROLES.has(getRole()));
-  } catch { renderHitl([], false); }
+    renderHitl(items, true);
+  } catch (error) {
+    const box = $(".hitl-list");
+    box.textContent = error instanceof Error ? error.message : "تعذّر تحميل طلبات الاعتماد";
+  }
 }
 
 /* ============================ 2) لوحة الإدارة ============================ */
@@ -243,15 +435,6 @@ function adminNotice(message: string | null): void {
 }
 
 async function loadAdmin(): Promise<void> {
-  if (!ADMIN_ROLES.has(getRole())) {
-    adminNotice("هذه اللوحة مخصّصة لمدير النظام أو المراجع. اختر الإدارة المناسبة من الأعلى.");
-    $("#providers").innerHTML = "<tr><td colspan='5' class='muted'>—</td></tr>";
-    $("#routing").innerHTML = "<tr><td colspan='3' class='muted'>—</td></tr>";
-    $("#audit").innerHTML = "<tr><td colspan='5' class='muted'>—</td></tr>";
-    $("#kpi").innerHTML = "";
-    $("#chain-result").textContent = "";
-    return;
-  }
   adminNotice(null);
   await Promise.allSettled([loadProviders(), loadAudit(), loadKpi(), loadRouting()]);
 }
@@ -264,27 +447,33 @@ async function loadProviders(): Promise<void> {
         <td><b>${esc(p.display_name)}</b></td>
         <td class="mono muted">${esc(p.base_url)}</td>
         <td><span class="chip">${esc(p.sovereignty_tier)}</span></td>
-        <td><span class="chip ${p.status === "active" ? "ok" : "warn"}">${p.status === "active" ? "مفعّل" : "موقوف"}</span></td>
+        <td><span class="chip ${p.status === "active" ? "ok" : "warn"}"
+          title="${esc(p.last_check_error ?? "")}">${esc(p.status === "active" ? "مفعّل" : p.status === "failed" ? "فشل الاختبار" : "موقوف")}</span>
+          ${p.last_check_error ? `<small class="muted">${esc(p.last_check_error)}</small>` : ""}</td>
         <td>
+          <button class="ghost edit-provider" data-id="${esc(p.id)}" style="padding:4px 12px">تعديل</button>
           <button class="ghost test" data-id="${esc(p.id)}" style="padding:4px 12px">اختبار الاتصال</button>
           <button class="ghost toggle" data-id="${esc(p.id)}" style="padding:4px 12px">${p.status === "active" ? "إيقاف" : "تفعيل"}</button>
         </td>
       </tr>`).join("") || "<tr><td colspan='5' class='muted'>لا مزوّدين بعد.</td></tr>";
 
-    // بطاقة «توجيه النماذج» تُبنى من نفس المزوّدين
-    $("#routing").innerHTML = providers.map((p: Provider) => `
-      <tr>
-        <td>${esc(p.display_name)}</td>
-        <td><span class="chip">${esc(p.models[0]?.model_name ?? "—")}</span></td>
-        <td class="muted">${p.status === "active" ? "تلقائي" : "موقوف"}</td>
-      </tr>`).join("") || "<tr><td colspan='3' class='muted'>لا مسارات.</td></tr>";
 
+    document.querySelectorAll<HTMLButtonElement>(".edit-provider").forEach((b) =>
+      b.addEventListener("click", () => {
+        const provider = providers.find((item) => item.id === b.dataset.id);
+        if (provider) openProviderForm(provider);
+      }));
     document.querySelectorAll<HTMLButtonElement>(".test").forEach((b) =>
       b.addEventListener("click", async () => {
         b.disabled = true; b.textContent = "جارٍ الاختبار…";
         try {
           const result = await api.testProvider(b.dataset.id as string);
-          toast(result.ok ? `الاتصال ناجح · ${result.latency_ms} مللي ثانية` : "تعذّر الاتصال بالمزوّد");
+          if (result.ok) {
+            const modelNames = result.models.map((model) => model.model_name);
+            toast(`نجح الاتصال · ${result.latency_ms} مللي ثانية · ${modelNames.length} نموذجاً`, modelNames, 8000);
+          } else {
+            toast(result.error || "فشل اختبار الاتصال؛ لم تُكتشف نماذج فعلية");
+          }
         } catch (error) { fail(error); }
         finally { b.disabled = false; b.textContent = "اختبار الاتصال"; }
       }));
@@ -300,32 +489,110 @@ async function loadProviders(): Promise<void> {
         } catch (error) { fail(error); }
       }));
   } catch (error) {
-    $("#providers").innerHTML = "<tr><td colspan='5' class='muted'>تعذّر تحميل المزوّدين.</td></tr>";
+    const message = error instanceof Error ? error.message : "تعذّر تحميل المزوّدين";
+    $("#providers").innerHTML = `<tr><td colspan='5' class='error'>${esc(message)}</td></tr>`;
   }
 }
 
-async function loadRouting(): Promise<void> { /* تُملأ داخل loadProviders */ }
+async function loadRouting(): Promise<void> {
+  const labels: Record<string, string> = {
+    chat_reasoning: "تحليل واستدلال",
+    chat_fast: "محادثة سريعة",
+    embedding: "تضمين عربي",
+  };
+  try {
+    const routes: ModelRoute[] = await api.routes();
+    const tasks = [...new Set(routes.map((route) => route.task_profile))];
+    $("#routing").innerHTML = tasks.map((task) => {
+      const ordered = routes.filter((route) => route.task_profile === task && route.is_enabled)
+        .sort((a, b) => a.priority - b.priority);
+      const active = ordered.filter((route) => route.provider_status === "active");
+      const preferred = active[0];
+      const backup = active[1];
+      const renderRoute = (route?: ModelRoute) => route
+        ? `<b>${esc(route.provider_name)}</b><br><span class="chip">${esc(route.model_name)}</span>`
+        : "—";
+      return `<tr><td>${esc(labels[task] ?? task)}</td>
+        <td>${renderRoute(preferred)}</td><td>${renderRoute(backup)}</td></tr>`;
+    }).join("") || "<tr><td colspan='3' class='muted'>لا توجد مسارات محفوظة في قاعدة البيانات.</td></tr>";
+  } catch (error) {
+    $("#routing").innerHTML = `<tr><td colspan='3' class='error'>${esc(error instanceof Error ? error.message : "تعذّر تحميل المسارات")}</td></tr>`;
+  }
+}
+
+function providerFormError(message?: string): void {
+  const node = $("#provider-form-error");
+  node.textContent = message ?? "";
+  node.hidden = !message;
+}
+
+function closeProviderForm(): void {
+  const form = $("#provider-form") as HTMLFormElement;
+  form.hidden = true;
+  form.reset();
+  editingProviderId = null;
+  $<HTMLInputElement>("#p-slug").disabled = false;
+  $<HTMLInputElement>("#p-key").required = true;
+  $<HTMLInputElement>("#p-key").placeholder = "أدخل المفتاح";
+  $("#provider-save").textContent = "حفظ";
+  $("#provider-toggle").textContent = "إضافة مزوّد";
+  providerFormError();
+}
+
+function openProviderForm(provider?: Provider): void {
+  const form = $("#provider-form") as HTMLFormElement;
+  form.reset();
+  providerFormError();
+  editingProviderId = provider?.id ?? null;
+  $<HTMLInputElement>("#p-slug").value = provider?.slug ?? "";
+  $<HTMLInputElement>("#p-slug").disabled = Boolean(provider);
+  $<HTMLInputElement>("#p-name").value = provider?.display_name ?? "";
+  $<HTMLInputElement>("#p-url").value = provider?.base_url ?? "";
+  $<HTMLSelectElement>("#p-tier").value = provider?.sovereignty_tier ?? "egypt_sovereign";
+  $<HTMLInputElement>("#p-key").value = "";
+  $<HTMLInputElement>("#p-key").required = !provider;
+  $<HTMLInputElement>("#p-key").placeholder = provider ? "اتركه فارغاً للاحتفاظ بالمفتاح الحالي" : "أدخل المفتاح";
+  $("#provider-save").textContent = provider ? "حفظ التعديلات" : "حفظ";
+  $("#provider-toggle").textContent = "إغلاق النموذج";
+  form.hidden = false;
+}
 
 $("#provider-toggle").addEventListener("click", () => {
-  const form = $("#provider-form");
-  form.hidden = !form.hidden;
+  if (( $("#provider-form") as HTMLFormElement).hidden) openProviderForm();
+  else closeProviderForm();
 });
+$("#provider-cancel").addEventListener("click", closeProviderForm);
 
 $("#provider-form").addEventListener("submit", async (event) => {
   event.preventDefault();
+  providerFormError();
+  const apiKey = $<HTMLInputElement>("#p-key").value;
+  const isEditing = editingProviderId !== null;
   try {
-    await api.createProvider({
-      slug: $<HTMLInputElement>("#p-slug").value.trim(),
-      display_name: $<HTMLInputElement>("#p-name").value.trim(),
-      base_url: $<HTMLInputElement>("#p-url").value.trim(),
-      api_key: $<HTMLInputElement>("#p-key").value,
-      sovereignty_tier: $<HTMLSelectElement>("#p-tier").value,
-    });
-    ($("#p-key") as HTMLInputElement).value = "";
-    $("#provider-form").hidden = true;
-    toast("تمت إضافة المزوّد");
+    if (editingProviderId) {
+      const body: Record<string, unknown> = {
+        display_name: $<HTMLInputElement>("#p-name").value.trim(),
+        base_url: $<HTMLInputElement>("#p-url").value.trim(),
+        sovereignty_tier: $<HTMLSelectElement>("#p-tier").value,
+      };
+      if (apiKey.trim()) body.api_key = apiKey;
+      await api.patchProvider(editingProviderId, body);
+    } else {
+      await api.createProvider({
+        slug: $<HTMLInputElement>("#p-slug").value.trim(),
+        display_name: $<HTMLInputElement>("#p-name").value.trim(),
+        base_url: $<HTMLInputElement>("#p-url").value.trim(),
+        api_key: apiKey,
+        sovereignty_tier: $<HTMLSelectElement>("#p-tier").value,
+      });
+    }
+    closeProviderForm();
+    toast(isEditing ? "تم تحديث المزوّد" : "تمت إضافة المزوّد");
     await loadProviders();
-  } catch (error) { fail(error); }
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "تعذّر حفظ المزوّد";
+    providerFormError(message);
+  }
 });
 
 async function loadAudit(): Promise<void> {
@@ -337,10 +604,11 @@ async function loadAudit(): Promise<void> {
         <td>${esc(e.action)}</td>
         <td class="muted">${esc(e.model_name ?? "—")}</td>
         <td class="muted">${esc(e.sovereignty_tier ?? "—")}</td>
-        <td class="mono">${num(e.cost_egp ?? 0, 2)}</td>
+        <td class="mono">${egp(e.cost_egp ?? 0)}</td>
       </tr>`).join("") || "<tr><td colspan='5' class='muted'>السجل فارغ.</td></tr>";
-  } catch {
-    $("#audit").innerHTML = "<tr><td colspan='5' class='muted'>تعذّر تحميل السجل.</td></tr>";
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "تعذّر تحميل السجل";
+    $("#audit").innerHTML = `<tr><td colspan='5' class='error'>${esc(message)}</td></tr>`;
   }
 }
 
@@ -361,17 +629,38 @@ async function loadKpi(): Promise<void> {
     const active = providers.filter((p) => p.status === "active").length;
     $("#kpi").innerHTML = `
       <div class="box"><small>المزوّدون النشطون</small><b>${active}</b></div>
-      <div class="box"><small>الاستهلاك الشهري (ج.م)</small><b>${num(budget.spent_egp, 2)}</b></div>
+      <div class="box"><small>الاستهلاك الشهري (ج.م)</small><b>${egp(budget.spent_egp)}</b></div>
       <div class="box"><small>حالة السجل</small><b>سليم</b></div>
       <div class="box"><small>الإصدار</small><b>${esc(health.version)}</b></div>`;
-  } catch { /* غير مصرّح له */ }
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "تعذّر تحميل مؤشرات الإدارة";
+    $("#kpi").innerHTML = `<div class="box error">${esc(message)}</div>`;
+  }
 }
 
 /* --------------------------------- بدء التشغيل --------------------------- */
 async function refreshAll(): Promise<void> {
-  await loadHitl();
+  await Promise.all([loadHitl(), loadDocuments()]);
   renderSources([]);
 }
 chatLog.innerHTML = "";
-void refreshAll();
-void loadAdmin();
+
+async function initializeAuth(): Promise<void> {
+  try {
+    const health = await api.health();
+    const demoMode = health.auth_mode === "demo";
+    setDemoAuthEnabled(demoMode);
+    $("#demo-auth-picker").hidden = !demoMode;
+    $("#token-picker").hidden = health.auth_mode !== "oidc";
+    $("#auth-status").textContent = health.auth_mode === "not_configured"
+      ? "المصادقة غير مهيأة؛ لن تُقبل طلبات الواجهة المحمية."
+      : demoMode ? "وضع العرض المحلي مفعّل بإعداد صريح." : "أدخل رمز OIDC صالحاً؛ لا يُخزّن بعد إغلاق الصفحة.";
+    void refreshAll();
+    void loadAdmin();
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "تعذّر الاتصال بالخدمة";
+    $("#auth-status").textContent = message;
+  }
+}
+
+void initializeAuth();

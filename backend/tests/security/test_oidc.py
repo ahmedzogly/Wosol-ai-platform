@@ -203,7 +203,7 @@ def test_token_without_subject_rejected():
     ({"APP_ENV": "development", "DEMO_AUTH_ENABLED": "false"}, False),
     ({"APP_ENV": "production", "DEMO_AUTH_ENABLED": "true"}, False),   # محظور
     ({"APP_ENV": "production", "DEMO_AUTH_ENABLED": "false"}, False),
-    ({}, True),                                                        # افتراضي التطوير
+    ({}, False),                                                       # demo auth معطّل افتراضياً
 ])
 def test_demo_auth_switch(env, expected):
     assert demo_auth_enabled(env) is expected

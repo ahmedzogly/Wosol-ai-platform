@@ -110,8 +110,8 @@ class HashChainedLedger:
     def entries(self) -> Iterable[tuple[AuditRecord, str]]:
         return zip(self._records, self._hashes)
 
-    def to_rows(self) -> list[dict[str, Any]]:
-        """الشكل المطابق لجدول audit_log (يُستخدم في التقارير والتصدير)."""
+    def to_rows(self, limit: int | None = None) -> list[dict[str, Any]]:
+        """الشكل المطابق لجدول audit_log (ASC بدون limit، وDESC عند تحديد limit لمطابقة PgLedger)."""
         rows: list[dict[str, Any]] = []
         prev = GENESIS_HASH
         for rec, h in self.entries():
@@ -119,6 +119,8 @@ class HashChainedLedger:
             row.update({"prev_hash": prev, "entry_hash": h})
             rows.append(row)
             prev = h
+        if limit is not None:
+            return list(reversed(rows))[:limit]
         return rows
 
     # -- تحقق --------------------------------------------------------------

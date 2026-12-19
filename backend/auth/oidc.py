@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import os
 import threading
+import uuid
 import time
 from dataclasses import dataclass, field
 from typing import Any
@@ -131,10 +132,14 @@ class Identity:
 
 
 def identity_from_claims(claims: dict[str, Any]) -> Identity:
-    tenant = claims.get("tenant_id") or claims.get("tenant") or "default"
+    tenant = claims.get("tenant_id") or claims.get("tenant")
     user = claims.get("sub") or claims.get("user_id")
     if not user:
         raise AuthError("token has no subject")
+    try:
+        tenant = str(uuid.UUID(str(tenant)))
+    except (ValueError, AttributeError, TypeError):
+        raise AuthError("token has no valid tenant UUID") from None
     roles: list[str] = []
     realm = (claims.get("realm_access") or {}).get("roles") or []
     roles.extend(r for r in realm if isinstance(r, str))
@@ -207,5 +212,5 @@ def demo_auth_enabled(env: dict[str, str] | None = None) -> bool:
     """`X-Demo-User` مسموح في التطوير فقط — وفي الإنتاج يمنعه حارس الإقلاع."""
     env = env if env is not None else dict(os.environ)
     app_env = (env.get("APP_ENV") or "development").lower()
-    flag = (env.get("DEMO_AUTH_ENABLED") or "true").lower() in ("1", "true", "yes")
+    flag = (env.get("DEMO_AUTH_ENABLED") or "false").lower() in ("1", "true", "yes")
     return flag and app_env != "production"

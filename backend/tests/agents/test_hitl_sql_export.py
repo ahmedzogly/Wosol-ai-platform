@@ -11,7 +11,8 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from agents.exporters import ExportBundle, export, to_pdf, to_xlsx  # noqa: E402
+from agents.exporters import (ExportBundle, _html, _pdf_text, _truncate_at_word,
+                              export, to_pdf, to_xlsx)  # noqa: E402
 from agents.hitl import HitlError, HitlQueue, HitlState  # noqa: E402
 from agents.tools.sql_ro import ReadOnlySql, SqlRejected  # noqa: E402
 
@@ -212,6 +213,31 @@ def test_run_sets_timeout_and_read_only():
     assert seen[-1].lower().startswith("select")
 
 
+def test_run_scopes_queries_by_tenant_id():
+    seen: list[tuple[str, object]] = []
+
+    class Cur:
+        description = []
+        def execute(self, q, p=None): seen.append((q, p))
+        def fetchall(self): return []
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+
+    class Conn:
+        def cursor(self): return Cur()
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+
+    class Factory:
+        def transaction(self): return Conn()
+
+    tool = ReadOnlySql(Factory(), allowed_views=["v_documents_public", "v_costs_by_day"])
+    tool.run("SELECT filename FROM v_documents_public", tenant_id=TENANT)
+    sql_sent, params = seen[-1]
+    assert sql_sent.startswith("WITH v_documents_public AS (SELECT * FROM public.v_documents_public WHERE tenant_id = %s::uuid)")
+    assert params == [TENANT]
+
+
 # ===========================================================================
 # 3) التصدير
 # ===========================================================================
@@ -246,6 +272,32 @@ def test_xlsx_contains_sources_sheet_content():
     assert wb["المصادر"]["B2"].value == "DOC-LEG-2025-01.txt"
 
 
+def test_exports_preserve_subcent_cost_and_truncate_only_at_word_boundaries():
+    import openpyxl
+
+    bundle = _bundle()
+    bundle.cost_egp = 0.003515
+    bundle.columns = ["#", "المستند", "الصفحة", "المقطع"]
+    snippet = "كلمة " * 43 + "إرفاق الملف المرفق للمراجعة"
+    bundle.rows = [[1, "sample.pdf", 1, snippet]]
+    bundle.sources[0]["snippet"] = snippet
+
+    table_excerpt = _truncate_at_word(snippet, 180)
+    source_excerpt = _truncate_at_word(snippet, 220)
+    assert table_excerpt.endswith("…") and "إرفاق الف" not in table_excerpt
+    assert source_excerpt.endswith("…") and "إرفاق الف" not in source_excerpt
+
+    workbook = openpyxl.load_workbook(io.BytesIO(to_xlsx(bundle)))
+    assert workbook["بيانات وصفية"]["B7"].value == "0.003515"
+    assert workbook["النتائج"]["D6"].value == table_excerpt
+    assert workbook["المصادر"]["D2"].value == source_excerpt
+
+    html = _html(bundle)
+    assert _pdf_text("0.003515 ج.م") in html
+    assert _pdf_text(table_excerpt) in html
+    assert _pdf_text(source_excerpt) in html
+
+
 def test_pdf_is_nonempty_and_has_arabic():
     from pypdf import PdfReader
     data, engine = to_pdf(_bundle())
@@ -253,7 +305,15 @@ def test_pdf_is_nonempty_and_has_arabic():
     assert engine in ("weasyprint", "reportlab+reshaper")
     text = "".join(p.extract_text() for p in PdfReader(io.BytesIO(data)).pages)
     assert re.search(r"[\u0600-\u06FF]", text), "PDF must contain real Arabic glyphs"
-    assert "48" in text
+    assert "48,000.00" in text
+
+
+def test_pdf_isolates_timestamp_and_separates_currency():
+    html = _html(_bundle())
+    assert 'التاريخ: <bdi dir="ltr" style="unicode-bidi:isolate">' in html
+    assert "</bdi> UTC" in html
+    assert "<bdi dir=\"ltr\"" in _pdf_text("22,244.45ج.م")
+    assert "</bdi> ج.م" in _pdf_text("22,244.45ج.م")
 
 
 def test_pdf_has_no_broken_glyph_boxes():

@@ -45,12 +45,68 @@ class ProviderRepo:
         RETURNING id
         """
         with self.f.transaction() as conn, conn.cursor() as cur:
-            cur.execute(sql, {"id": provider_id, "tenant_id": tenant_id, "slug": slug,
+            existing_id = None
+            if tenant_id is not None:
+                cur.execute("SELECT id FROM llm_providers WHERE tenant_id = %s AND slug = %s",
+                            (tenant_id, slug))
+                row = cur.fetchone()
+                if row:
+                    existing_id = str(row["id"])
+            target_id = existing_id or provider_id
+            cur.execute(sql, {"id": target_id, "tenant_id": tenant_id, "slug": slug,
                               "name": display_name, "url": base_url, "ct": sealed_ct,
                               "nonce": sealed_nonce, "tag": sealed_tag, "fp": key_fingerprint,
                               "tier": sovereignty_tier, "hosts": list(allowed_hosts),
                               "extra": json.dumps(extra_body or {}), "status": status})
-            return cur.fetchone()["id"]
+            return str(cur.fetchone()["id"])
+
+    def list_all(self) -> list[dict[str, Any]]:
+        with self.f.connection() as conn, conn.cursor() as cur:
+            cur.execute("SELECT * FROM llm_providers ORDER BY created_at")
+            return cur.fetchall()
+
+    def all_models(self) -> dict[str, list[dict[str, Any]]]:
+        with self.f.connection() as conn, conn.cursor() as cur:
+            cur.execute("SELECT * FROM provider_models ORDER BY model_name")
+            grouped: dict[str, list[dict[str, Any]]] = {}
+            for row in cur.fetchall():
+                grouped.setdefault(str(row["provider_id"]), []).append(row)
+            return grouped
+
+    def all_routes(self) -> list[dict[str, Any]]:
+        with self.f.connection() as conn, conn.cursor() as cur:
+            cur.execute("SELECT * FROM model_routes ORDER BY task_profile, priority")
+            return cur.fetchall()
+
+    def set_tenant_budget(self, tenant_id: str, cap_egp: float) -> None:
+        with self.f.transaction() as conn, conn.cursor() as cur:
+            cur.execute("UPDATE tenants SET monthly_budget_egp = %s WHERE id = %s",
+                        (float(cap_egp), tenant_id))
+
+    def tenant_budgets(self) -> dict[str, float]:
+        with self.f.connection() as conn, conn.cursor() as cur:
+            cur.execute("SELECT id, monthly_budget_egp FROM tenants")
+            return {str(r["id"]): float(r["monthly_budget_egp"] or 0.0) for r in cur.fetchall()}
+
+    def tenant_max_tier(self, tenant_id: str) -> str | None:
+        with self.f.connection() as conn, conn.cursor() as cur:
+            cur.execute("SELECT max_tier FROM tenants WHERE id = %s AND is_active", (tenant_id,))
+            row = cur.fetchone()
+            return str(row["max_tier"]) if row else None
+
+    def tenant_max_tiers(self) -> dict[str, str]:
+        with self.f.connection() as conn, conn.cursor() as cur:
+            cur.execute("SELECT id, max_tier FROM tenants WHERE is_active")
+            return {str(row["id"]): str(row["max_tier"]) for row in cur.fetchall()}
+
+    def all_month_spend(self) -> dict[str, float]:
+        with self.f.connection() as conn, conn.cursor() as cur:
+            cur.execute("""SELECT tenant_id, COALESCE(SUM(cost_egp), 0) AS s
+                           FROM audit_log
+                           WHERE tenant_id IS NOT NULL
+                             AND created_at >= date_trunc('month', now())
+                           GROUP BY tenant_id""")
+            return {str(r["tenant_id"]): float(r["s"] or 0.0) for r in cur.fetchall()}
 
     def get(self, provider_id: str) -> dict[str, Any] | None:
         with self.f.connection() as conn, conn.cursor() as cur:
@@ -102,18 +158,18 @@ class ProviderRepo:
                 SELECT r.*, p.sovereignty_tier AS provider_tier, p.slug AS provider_slug,
                        p.status AS provider_status
                 FROM model_routes r JOIN llm_providers p ON p.id = r.provider_id
-                WHERE r.tenant_id IS NOT DISTINCT FROM %s
+                WHERE r.tenant_id IS NULL OR r.tenant_id = %s
                 ORDER BY r.task_profile, r.priority""", (tenant_id,))
             return cur.fetchall()
 
     # ---------------- الميزانية ----------------
     def spend(self, tenant_id: str, cost_egp: float, provider_id: str | None,
               model_name: str | None, task_profile: str | None = None) -> float:
-        """يُسجّل الاستهلاك في سجل التدقيق (action=chat.completion) ويُعيد الإجمالي الشهري."""
+        """يسجّل تسوية الاستهلاك دون انتحال حدث استدعاء بوابة النموذج."""
         from audit.hash_chain import payload_digest
         from db.audit_repo import AuditRepo
         AuditRepo(self.f).append(
-            action="chat.completion", tenant_id=tenant_id, provider_id=provider_id,
+            action="budget.spend.recorded", tenant_id=tenant_id, provider_id=provider_id,
             model_name=model_name, cost_egp=cost_egp,
             payload_digest=payload_digest({"task_profile": task_profile}),
         )
@@ -165,15 +221,17 @@ class DocumentRepo:
                 (tenant_id, name_ar, resource_tag, dept_id, embedding_model_id, embedding_dim))
             return cur.fetchone()["id"]
 
-    def set_external_id(self, doc_id: str, external_id: str) -> None:
+    def set_external_id(self, doc_id: str, external_id: str, *, tenant_id: str) -> None:
         """يحفظ المعرّف الخارجي (doc-hr-demo) بجانب UUID الداخلي.
 
         يحتاج عموداً إضافياً `external_id TEXT` — يُضاف عبر migration غير كاسر
         (انظر infra/migrations/001_documents_external_id.sql)، لا يمس أي عمود عقد.
         """
         with self.f.transaction() as conn, conn.cursor() as cur:
-            cur.execute("UPDATE documents SET external_id = %s WHERE id = %s",
-                        (external_id, doc_id))
+            cur.execute("UPDATE documents SET external_id = %s WHERE id = %s AND tenant_id = %s",
+                        (external_id, doc_id, tenant_id))
+            if cur.rowcount != 1:
+                raise LookupError("document not found for tenant")
 
     def collection_meta(self, collection_id: str) -> dict[str, Any] | None:
         with self.f.connection() as conn, conn.cursor() as cur:
@@ -292,3 +350,175 @@ def _to_pgvector(vec: Sequence[float]) -> str:
 
 def sha256_bytes(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
+
+
+# ===========================================================================
+# 3) سياسات الصلاحيات والاعتماد البشري (Agent 03 / Agent 04)
+# ===========================================================================
+def _subject_uuid(tenant_id: str, subject: str) -> str:
+    import uuid
+    try:
+        return str(uuid.UUID(str(subject)))
+    except (ValueError, AttributeError, TypeError):
+        return str(uuid.uuid5(uuid.NAMESPACE_URL, f"sovereign:user:{tenant_id}:{subject}"))
+
+
+def _normalize_dept_code(code: str | None) -> str | None:
+    if not code:
+        return None
+    low = code.strip().lower()
+    aliases = {"hr": "dept-hr", "legal": "dept-legal", "fin": "dept-finance", "finance": "dept-finance"}
+    if low in aliases:
+        return aliases[low]
+    return low if low.startswith("dept-") else f"dept-{low}"
+
+
+class AclPolicyRepo:
+    def __init__(self, factory: ConnectionFactory) -> None:
+        self.f = factory
+
+    def list_for_tenant(self, tenant_id: str) -> list[Any]:
+        from rag.acl import ACLPolicy, PUBLIC_TAG
+
+        with self.f.connection() as conn, conn.cursor() as cur:
+            cur.execute("""
+                SELECT p.resource_tag, p.allow_roles, p.deny_roles, d.code AS dept_code
+                FROM acl_policies p
+                LEFT JOIN departments d ON d.id = p.dept_id
+                WHERE p.tenant_id = %s
+                ORDER BY p.created_at ASC""", (tenant_id,))
+            rows = cur.fetchall()
+        out = [
+            ACLPolicy(
+                resource_tag=r["resource_tag"],
+                allow_roles=tuple(r["allow_roles"] or ()),
+                deny_roles=tuple(r["deny_roles"] or ()),
+                dept_id=_normalize_dept_code(r["dept_code"]),
+            )
+            for r in rows
+        ]
+        if not any(p.resource_tag == PUBLIC_TAG for p in out):
+            out.append(ACLPolicy(resource_tag=PUBLIC_TAG))
+        return out
+
+    def ensure_defaults(self, tenant_id: str, defaults: Sequence[Any]) -> list[Any]:
+        with self.f.transaction() as conn, conn.cursor() as cur:
+            cur.execute("SELECT count(*) AS n FROM acl_policies WHERE tenant_id = %s", (tenant_id,))
+            if cur.fetchone()["n"] == 0:
+                for p in defaults:
+                    dept_uuid = None
+                    if p.dept_id:
+                        short = p.dept_id[5:] if p.dept_id.startswith("dept-") else p.dept_id
+                        cur.execute("""
+                            SELECT id FROM departments
+                            WHERE tenant_id = %s AND lower(code) IN (%s, %s)
+                            LIMIT 1""", (tenant_id, p.dept_id.lower(), short.lower()))
+                        drow = cur.fetchone()
+                        if drow:
+                            dept_uuid = drow["id"]
+                        else:
+                            cur.execute("""
+                                INSERT INTO departments (tenant_id, code, name_ar)
+                                VALUES (%s, %s, %s)
+                                ON CONFLICT (tenant_id, code) DO UPDATE SET code = EXCLUDED.code
+                                RETURNING id""", (tenant_id, p.dept_id, p.dept_id))
+                            dept_uuid = cur.fetchone()["id"]
+                    cur.execute("""
+                        INSERT INTO acl_policies (tenant_id, dept_id, resource_tag, allow_roles, deny_roles)
+                        VALUES (%s, %s, %s, %s, %s)""",
+                        (tenant_id, dept_uuid, p.resource_tag, list(p.allow_roles), list(p.deny_roles)))
+        return self.list_for_tenant(tenant_id)
+
+
+class HitlRepo:
+    def __init__(self, factory: ConnectionFactory) -> None:
+        self.f = factory
+
+    @staticmethod
+    def _ensure_user(cur, tenant_id: str, subject: str | None) -> str | None:
+        if not subject:
+            return None
+        uid = _subject_uuid(tenant_id, subject)
+        cur.execute("""
+            INSERT INTO app_users (id, tenant_id, subject, roles)
+            VALUES (%s, %s, %s, '{}')
+            ON CONFLICT (tenant_id, subject) DO UPDATE SET subject = EXCLUDED.subject
+            RETURNING id""", (uid, tenant_id, subject))
+        return str(cur.fetchone()["id"])
+
+    def save(self, req: Any, *, ttl_s: int = 86_400) -> None:
+        import datetime as _dt
+        from agents.hitl import HitlState
+
+        db_state = {
+            HitlState.PENDING: "requested",
+            HitlState.APPROVED: "approved",
+            HitlState.REJECTED: "rejected",
+            HitlState.EXPIRED: "expired",
+            HitlState.CONSUMED: "approved",
+        }[req.state]
+        payload = {
+            "arguments": req.arguments,
+            "reason": req.reason,
+            "requested_by": req.requested_by,
+            "decided_by": req.decided_by,
+            "decided_at": req.decided_at,
+            "executed_at": req.executed_at,
+            "_consumed": req.state is HitlState.CONSUMED,
+        }
+        created_dt = _dt.datetime.fromtimestamp(req.created_at, tz=_dt.timezone.utc)
+        expires_dt = _dt.datetime.fromtimestamp(req.created_at + max(ttl_s, 0), tz=_dt.timezone.utc)
+        with self.f.transaction() as conn, conn.cursor() as cur:
+            req_uid = self._ensure_user(cur, req.tenant_id, req.requested_by)
+            dec_uid = self._ensure_user(cur, req.tenant_id, req.decided_by)
+            cur.execute("""
+                INSERT INTO hitl_requests (id, tenant_id, action_type, payload, requested_by,
+                                           decided_by, state, decision_note, expires_at, created_at)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                ON CONFLICT (id) DO UPDATE SET
+                    payload = EXCLUDED.payload,
+                    decided_by = EXCLUDED.decided_by,
+                    state = EXCLUDED.state,
+                    decision_note = EXCLUDED.decision_note""",
+                (req.id, req.tenant_id, req.tool, json.dumps(payload, ensure_ascii=False),
+                 req_uid, dec_uid, db_state, req.decision_note, expires_dt, created_dt))
+
+    def load_all(self) -> list[Any]:
+        from agents.hitl import ApprovalRequest, HitlState
+
+        with self.f.connection() as conn, conn.cursor() as cur:
+            cur.execute("""
+                SELECT r.*, u1.subject AS req_subject, u2.subject AS dec_subject
+                FROM hitl_requests r
+                LEFT JOIN app_users u1 ON u1.id = r.requested_by
+                LEFT JOIN app_users u2 ON u2.id = r.decided_by
+                ORDER BY r.created_at ASC""")
+            rows = cur.fetchall()
+        out: list[ApprovalRequest] = []
+        for r in rows:
+            payload = dict(r.get("payload") or {})
+            db_state = r["state"]
+            if db_state == "approved" and payload.get("_consumed"):
+                state = HitlState.CONSUMED
+            else:
+                state = {
+                    "requested": HitlState.PENDING,
+                    "approved": HitlState.APPROVED,
+                    "rejected": HitlState.REJECTED,
+                    "expired": HitlState.EXPIRED,
+                }.get(db_state, HitlState.PENDING)
+            out.append(ApprovalRequest(
+                id=str(r["id"]),
+                tool=r["action_type"],
+                arguments=dict(payload.get("arguments") or {}),
+                requested_by=str(payload.get("requested_by") or r.get("req_subject") or r.get("requested_by") or "unknown"),
+                tenant_id=str(r["tenant_id"]),
+                reason=str(payload.get("reason") or ""),
+                state=state,
+                created_at=r["created_at"].timestamp() if r.get("created_at") else 0.0,
+                decided_at=payload.get("decided_at"),
+                decided_by=payload.get("decided_by") or r.get("dec_subject"),
+                decision_note=str(r.get("decision_note") or ""),
+                executed_at=payload.get("executed_at"),
+            ))
+        return out

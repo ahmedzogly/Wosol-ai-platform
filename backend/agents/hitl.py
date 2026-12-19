@@ -64,14 +64,22 @@ class ApprovalRequest:
 
 
 class HitlQueue:
-    """طابور طلبات الموافقة — مثبَّت في الذاكرة الآن، وسجل التدقيق هو السجل الرسمي."""
+    """طابور طلبات الموافقة — يدعم الذاكرة والتخزين في PostgreSQL عبر `repo`."""
 
     def __init__(self, *, audit=None, ttl_s: int = 86_400,
-                 allow_self_approval: bool = False) -> None:
+                 allow_self_approval: bool = False, repo=None) -> None:
         self._items: dict[str, ApprovalRequest] = {}
         self.audit = audit
         self.ttl_s = ttl_s
         self.allow_self_approval = allow_self_approval
+        self.repo = repo
+        if self.repo is not None:
+            for req in self.repo.load_all():
+                self._items[req.id] = req
+
+    def _persist(self, req: ApprovalRequest) -> None:
+        if self.repo is not None:
+            self.repo.save(req, ttl_s=self.ttl_s)
 
     # ---------------------------- إنشاء ----------------------------
     def request(self, *, tool: str, arguments: dict[str, Any], requested_by: str,
@@ -79,6 +87,7 @@ class HitlQueue:
         req = ApprovalRequest(id=str(uuid.uuid4()), tool=tool, arguments=arguments,
                               requested_by=requested_by, tenant_id=tenant_id, reason=reason)
         self._items[req.id] = req
+        self._persist(req)
         self._audit("hitl.requested", req, actor=requested_by)
         return req
 
@@ -96,6 +105,7 @@ class HitlQueue:
             raise HitlError(f"request is {req.state.value}, not pending")
         if self._expired(req):
             req.state = HitlState.EXPIRED
+            self._persist(req)
             self._audit("hitl.expired", req, actor=approver)
             raise HitlError("request expired")
         if not self.allow_self_approval and approver == req.requested_by:
@@ -104,6 +114,7 @@ class HitlQueue:
         req.decided_at = time.time()
         req.decided_by = approver
         req.decision_note = note
+        self._persist(req)
         self._audit("hitl.approved" if approve else "hitl.rejected", req, actor=approver)
         return req
 
@@ -118,6 +129,7 @@ class HitlQueue:
             raise HitlError(f"request is {req.state.value}; execution requires approval")
         req.state = HitlState.CONSUMED
         req.executed_at = time.time()
+        self._persist(req)
         try:
             req.result = runner(req)
         except Exception as exc:  # noqa: BLE001 - الفشل يُسجّل ثم يُعاد رميه

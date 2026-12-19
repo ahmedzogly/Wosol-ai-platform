@@ -150,6 +150,14 @@ def test_upload_txt_indexes_with_governance(client):
     assert body["status"] == "indexed" and body["chunks"] >= 1
     assert body["effective_date"] == "2026-01-01" and body["lifecycle"] == "active"
 
+    visible = client.get("/v1/documents", headers=HR)
+    assert visible.status_code == 200
+    listed = next(document for document in visible.json()
+                  if document["id"] == body["document_id"])
+    assert listed["chunks"] == body["chunks"]
+    assert listed["departments"] == ["hr"]
+    assert listed["effective_date"] == "2026-01-01" and listed["lifecycle"] == "active"
+
 
 def test_upload_rejects_unsupported_format(client):
     r = _upload(client, filename="صورة.png", data=b"\x89PNG" * 40)
@@ -212,8 +220,10 @@ def test_admin_can_create_update_disable_provider(client):
 
     patched = client.patch(f"/v1/admin/providers/{pid}", headers=ADMIN,
                            json={"status": "active",
+                                 "base_url": "https://backend.sovereigneg.com",
                                  "extra_body_defaults": {"reasoning_effort": {"default": "low"}}})
     assert patched.status_code == 200 and patched.json()["status"] == "active"
+    assert patched.json()["base_url"] == "https://backend.sovereigneg.com/v1"
 
     tested = client.post(f"/v1/admin/providers/{pid}/test", headers=ADMIN)
     assert tested.status_code == 200 and "models" in tested.json()
@@ -244,3 +254,61 @@ def test_tracing_disabled_by_default_and_records_events(client):
     # Span قد لا يُسجَّل، لكن حدث التتبّع يُسجَّل دائماً في المخزن المحلي
     assert len(STATE.tracer.buffer) > before
     assert any(e.name.startswith("provider.") for e in STATE.tracer.buffer)
+
+
+def test_test_provider_rejects_cross_tenant_access(client, monkeypatch):
+    """منع test_provider عبر مستأجرين مختلفين (404)."""
+    import app as app_mod
+
+    created = client.post("/v1/admin/providers", headers=ADMIN,
+                          json={**NEW_PROVIDER, "slug": "tenant-a-only"})
+    assert created.status_code == 201
+    pid = created.json()["id"]
+
+    other_user = app_mod.CurrentUser(
+        tenant_id="22222222-2222-2222-2222-222222222222",
+        dept_id=None,
+        roles=("tenant_admin", "auditor"),
+        user_id="u-other-admin",
+    )
+    app_mod.app.dependency_overrides[app_mod.current_user] = lambda: other_user
+    try:
+        r = client.post(f"/v1/admin/providers/{pid}/test")
+        assert r.status_code == 404
+    finally:
+        app_mod.app.dependency_overrides.pop(app_mod.current_user, None)
+
+
+def test_sql_endpoint_requires_privileged_role(client):
+    r = client.post("/v1/tools/sql", headers=USER,
+                    json={"sql": "SELECT * FROM v_documents_public"})
+    assert r.status_code == 403
+
+
+def test_export_enforces_hitl_when_policy_enabled(client, monkeypatch):
+    import app as app_mod
+
+    monkeypatch.setattr(app_mod.STATE, "require_export_hitl", True)
+    denied = client.post("/v1/export", headers=USER, json={"format": "xlsx", "answer": "x"})
+    assert denied.status_code == 403
+    assert denied.json()["detail"]["code"] == "HITL_REQUIRED"
+
+    req = client.post("/v1/hitl/requests", headers=USER,
+                      json={"tool": "export", "reason": "تصدير تقرير"}).json()
+    client.post(f"/v1/hitl/requests/{req['id']}/approve", headers=ADMIN, json={"note": "ok"})
+    ok = client.post("/v1/export", headers=USER,
+                     json={"format": "xlsx", "answer": "x", "hitl_request_id": req["id"]})
+    assert ok.status_code == 200
+    replay = client.post("/v1/export", headers=USER,
+                         json={"format": "xlsx", "answer": "x", "hitl_request_id": req["id"]})
+    assert replay.status_code == 403
+
+
+def test_memory_rag_ingest_works_without_explicit_document_id():
+    from rag.pipeline import ArabicRagPipeline
+    from rag.ports import HashingEmbedder
+
+    pipe = ArabicRagPipeline(collection_tag="hr", embedder=HashingEmbedder(dim=64))
+    rec = pipe.ingest(ARABIC_DOC, filename="mem_doc.txt", tenant_id="t-1", acl_tags=["hr"])
+    assert rec.status == "indexed"
+    assert rec.id

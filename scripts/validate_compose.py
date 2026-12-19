@@ -17,7 +17,7 @@ COMPOSE = ROOT / "docker-compose.yml"
 
 PROFILES = {
     "sovereign-lite": {"postgres", "redis", "api", "frontend"},
-    "enterprise-full": {"postgres", "redis", "api", "frontend", "keycloak", "langfuse"},
+    "enterprise-full": {"postgres", "redis", "api", "frontend", "keycloak", "langfuse", "nginx"},
     "air-gapped-gpu": {"postgres", "redis", "api", "frontend", "keycloak", "langfuse", "vllm"},
 }
 # أنماط أسرار حقيقية لا يجوز ظهورها في ملف يُرفع إلى git
@@ -46,15 +46,34 @@ def main() -> int:
     if services.get("vllm", {}).get("ports"):
         problems.append("vllm: يجب ألا يملك منافذ على المضيف (zero-egress)")
 
-    # شبكة داخلية مغلقة
-    internal = data.get("networks", {}).get("internal", {})
+    # شبكة داخلية مغلقة؛ لا شبكات خارجية أو شبكات إضافية قابلة للخروج.
+    networks = data.get("networks", {})
+    internal = networks.get("internal", {})
     if internal.get("internal") is not True:
         problems.append("الشبكة internal غير موسومة internal: true")
+    for network_name, network in networks.items():
+        if network.get("external") is True:
+            problems.append(f"الشبكة {network_name} معرفة كشبكة خارجية")
+    if set(networks) != {"internal"}:
+        problems.append(f"شبكات غير مسموح بها: {sorted(set(networks) - {'internal'})}")
 
     # كل الخدمات على الشبكة الداخلية
     for name, svc in services.items():
         if "internal" not in (svc.get("networks") or []):
             problems.append(f"{name}: خارج الشبكة الداخلية")
+
+    # لا تُنشر قواعد البيانات أو Redis على المضيف، وأي منفذ منشور يجب أن يقتصر على loopback.
+    for name, svc in services.items():
+        ports = svc.get("ports") or []
+        if name in {"postgres", "redis"} and ports:
+            problems.append(f"{name}: نشر المنافذ على المضيف ممنوع")
+        for port in ports:
+            host_ip = port.get("host_ip", "") if isinstance(port, dict) else ""
+            if isinstance(port, str):
+                parts = port.split(":")
+                host_ip = parts[0] if len(parts) >= 3 else ""
+            if host_ip not in {"127.0.0.1", "::1"}:
+                problems.append(f"{name}: المنفذ المنشور غير محصور على loopback")
 
     # ملفات مرجعية موجودة
     for svc in services.values():
@@ -66,6 +85,24 @@ def main() -> int:
         build = svc.get("build")
         if isinstance(build, dict) and not (ROOT / build["context"]).is_dir():
             problems.append(f"سياق بناء غير موجود: {build['context']}")
+
+    # migrations يجب أن تكون ملفات مباشرة في مجلد init؛ seed التجريبي لا يعمل تلقائياً.
+    postgres_volumes = services.get("postgres", {}).get("volumes") or []
+    mounted_sources = {v.split(":", 1)[0] for v in postgres_volumes if isinstance(v, str)}
+    migration_files = (
+        "001_documents_external_id.sql",
+        "002_chunks_768.sql",
+        "003_documents_governance.sql",
+        "004_reporting_views.sql",
+    )
+    for index, filename in enumerate(migration_files, start=2):
+        source = f"./infra/migrations/{filename}"
+        target = f"/docker-entrypoint-initdb.d/{index:02d}_migration_{filename[:3]}"
+        if not any(isinstance(v, str) and v.startswith(source + ":")
+                   and target in v for v in postgres_volumes):
+            problems.append(f"postgres: migration غير مثبتة كملف init مباشر: {filename}")
+    if "./infra/seed.sql" in mounted_sources:
+        problems.append("postgres: بيانات seed التجريبية لا يجوز تنفيذها عند تشغيل المنصة")
 
     # لا أسرار صريحة
     for pattern in SECRET_PATTERNS:
@@ -81,7 +118,8 @@ def main() -> int:
 
     label = lambda ok: "✅" if ok else "❌"  # noqa: E731
     for profile, expected in PROFILES.items():
-        print(f"{label(True)} {profile}: {len(expected)} خدمة")
+        active = {name for name, svc in services.items() if profile in (svc.get("profiles") or [])}
+        print(f"{label(active == expected)} {profile}: {len(active)}/{len(expected)} خدمة")
     if problems:
         for p in problems:
             print(f"❌ {p}")

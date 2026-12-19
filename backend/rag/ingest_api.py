@@ -158,7 +158,13 @@ def _extract_xlsx(data: bytes, filename: str) -> ExtractedFile:
 
 
 def _extract_csv(data: bytes, filename: str) -> ExtractedFile:
-    raw = data.decode("utf-8-sig", errors="replace")
+    try:
+        raw = data.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        try:
+            raw = data.decode("cp1256")
+        except UnicodeDecodeError as exc:
+            raise IngestRejected("تعذّر فك ترميز CSV؛ استخدم UTF-8 أو Windows-1256") from exc
     sample = raw[:8192]
     try:
         dialect = csv.Sniffer().sniff(sample, delimiters=",;\t|")

@@ -26,10 +26,16 @@
 
     <div class="spacer"></div>
 
-    <div class="role-picker">
-      <label class="role-label" for="role-select">الإدارة</label>
-      <select id="role-select" aria-label="اختيار الإدارة"></select>
+    <div class="role-picker" id="demo-auth-picker" hidden>
+      <label class="role-label" for="role-select">هوية العرض المحلي</label>
+      <select id="role-select" aria-label="اختيار هوية العرض المحلي"></select>
     </div>
+    <div class="role-picker" id="token-picker" hidden>
+      <label class="role-label" for="auth-token">رمز الدخول</label>
+      <input id="auth-token" type="password" autocomplete="off" placeholder="Bearer token" />
+      <button class="ghost" id="auth-apply" type="button">تطبيق</button>
+    </div>
+    <small id="auth-status" class="muted" role="status"></small>
   </header>
 
   <main>
@@ -52,8 +58,8 @@
             <textarea id="chat-input" rows="2" placeholder="اكتب سؤالك حول مستندات وبيانات إدارتك..."></textarea>
             <div class="composer-actions">
               <button class="primary" id="chat-send">إرسال</button>
-              <button class="ghost" id="export-xlsx">تصدير Excel</button>
-              <button class="ghost" id="export-pdf">تصدير PDF</button>
+              <button class="ghost" id="export-xlsx" disabled>تصدير Excel</button>
+              <button class="ghost" id="export-pdf" disabled>تصدير PDF</button>
             </div>
           </div>
         </div>
@@ -64,12 +70,22 @@
             <div class="card-head"><h2>رفع مستند</h2></div>
             <form id="upload-form" class="stack">
               <input type="file" id="upload-file" accept=".pdf,.docx,.xlsx,.csv,.txt" />
-              <input type="text" id="upload-tags" placeholder="القسم المسموح له (مثال: hr)" />
+              <fieldset class="upload-departments" aria-describedby="upload-tags-summary">
+                <legend class="field-label">الأقسام المسموح لها بالاطلاع</legend>
+                <label class="upload-department"><input type="checkbox" name="upload-tags" value="finance" /> المالية (finance)</label>
+                <label class="upload-department"><input type="checkbox" name="upload-tags" value="hr" /> الموارد البشرية (hr)</label>
+                <label class="upload-department"><input type="checkbox" name="upload-tags" value="legal" /> القانونية (legal)</label>
+                <small id="upload-tags-summary" class="upload-tags-summary" role="status" aria-live="polite">لم يُحدّد أي قسم</small>
+              </fieldset>
               <label class="field-label" for="upload-date">تاريخ السريان</label>
               <input type="date" id="upload-date" />
               <button class="primary" type="submit">رفع مستند</button>
+              <small id="upload-result" class="upload-result" role="status" aria-live="polite"></small>
               <small class="hint">PDF · DOCX · XLSX · CSV · TXT — حتى 25 ميجابايت</small>
             </form>
+            <div class="documents-index" id="documents-index" aria-live="polite">
+              <p class="empty">جارٍ تحميل المستندات المتاحة...</p>
+            </div>
           </div>
 
           <div class="card">
@@ -108,17 +124,31 @@
           <tbody id="providers"></tbody>
         </table>
 
-        <form id="provider-form" class="row provider-form" hidden>
-          <input type="text" id="p-slug" placeholder="المعرّف (a-z-)" required pattern="[a-z0-9\-]{2,40}" />
-          <input type="text" id="p-name" placeholder="الاسم" required />
-          <input type="text" id="p-url" placeholder="https://host/v1" required />
-          <input type="text" id="p-key" placeholder="المفتاح" required minlength="8" />
-          <select id="p-tier">
-            <option value="egypt_sovereign">مصري سيادي</option>
-            <option value="air_gapped">معزول شبكياً</option>
-            <option value="global_cloud">سحابة عالمية</option>
-          </select>
-          <button class="primary" type="submit">حفظ</button>
+        <form id="provider-form" class="provider-form" hidden>
+          <div id="provider-form-error" class="form-error" role="alert" aria-live="assertive" hidden></div>
+          <label class="provider-field" for="p-slug">المعرّف
+            <input type="text" id="p-slug" autocomplete="off" placeholder="مثال: sovereign-eg" required pattern="[a-z0-9\-]{2,40}" />
+          </label>
+          <label class="provider-field" for="p-name">الاسم
+            <input type="text" id="p-name" required />
+          </label>
+          <label class="provider-field" for="p-url">الرابط
+            <input type="url" id="p-url" placeholder="https://host/v1" required />
+          </label>
+          <label class="provider-field" for="p-key">مفتاح API
+            <input type="password" id="p-key" autocomplete="off" placeholder="أدخل المفتاح" required minlength="8" />
+          </label>
+          <label class="provider-field" for="p-tier">السيادة
+            <select id="p-tier">
+              <option value="egypt_sovereign">مصري سيادي</option>
+              <option value="air_gapped">معزول شبكياً</option>
+              <option value="global_cloud">سحابة عالمية</option>
+            </select>
+          </label>
+          <div class="provider-form-actions">
+            <button class="primary" id="provider-save" type="submit">حفظ</button>
+            <button class="ghost" id="provider-cancel" type="button">إلغاء</button>
+          </div>
         </form>
       </div>
 

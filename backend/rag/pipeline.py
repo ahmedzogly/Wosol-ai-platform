@@ -10,6 +10,7 @@ backend/rag/pipeline.py  ·  Agent 03
 from __future__ import annotations
 
 import hashlib
+import uuid
 from dataclasses import dataclass, field
 from typing import Sequence
 
@@ -71,11 +72,12 @@ class ArabicRagPipeline:
         *,
         filename: str,
         tenant_id: str,
-        document_id: str,
+        document_id: str | None = None,
         mime_type: str = "",
         acl_tags: Sequence[str] | None = None,
         min_chars_per_page_ratio: float = 0.0,
     ) -> DocumentRecord:
+        document_id = document_id or str(uuid.uuid4())
         mime = detect_mime(filename, mime_type)
         sha = hashlib.sha256(data).hexdigest()
         rec = DocumentRecord(id=document_id, filename=filename, mime_type=mime, sha256=sha)

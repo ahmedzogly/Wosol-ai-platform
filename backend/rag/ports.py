@@ -106,6 +106,7 @@ class ScoredChunk:
     dense_score: float = 0.0
     sparse_score: float = 0.0
     rerank_score: float | None = None
+    acl_tags: tuple[str, ...] = ()
 
     @property
     def score(self) -> float:
@@ -183,6 +184,7 @@ class InMemoryVectorStore:
                 chunk_id=row["chunk_id"], document_id=row["document_id"],
                 filename=row["filename"], page=row["page"], section_path=row["section_path"],
                 snippet=row["content"][:280], dense_score=dense, sparse_score=sparse,
+                acl_tags=tuple(row["acl_tags"]),
             ))
         out.sort(key=lambda s: (0.6 * s.dense_score + 0.4 * s.sparse_score), reverse=True)
         return out[:top_k]

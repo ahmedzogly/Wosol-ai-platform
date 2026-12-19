@@ -34,11 +34,6 @@ SYSTEM_PROMPT = (
 
 
 class GatewayLike(Protocol):
-    def complete(self, *, task_profile: str, messages: list[dict[str, str]],
-                 requested_tier: str, tenant_id: str | None = None,
-                 max_tokens: int = 512, temperature: float = 0.2) -> dict[str, Any]: ...
-
-    # يُستخدم إن وُجد: نص حقيقي + usage + تكلفة فعلية
     def complete_text(self, *, task_profile: str, messages: list[dict[str, str]],
                       requested_tier: str, tenant_id: str | None = None,
                       max_tokens: int = 700, temperature: float = 0.1) -> dict[str, Any]: ...
@@ -53,6 +48,10 @@ class GatewayNarrator:
     last_usage: dict[str, Any] = field(default_factory=dict)
     last_cost_egp: float = 0.0
     last_latency_ms: int = 0
+    last_provider_id: str | None = None
+    last_provider_slug: str | None = None
+    last_sovereignty_tier: str | None = None
+    last_model_name: str | None = None
 
     def build_messages(self, *, message: str, context_blocks: list[str],
                        tool_values: dict[str, str], correction: str = "") -> list[dict[str, str]]:
@@ -74,24 +73,23 @@ class GatewayNarrator:
                 task_profile: str, tenant_id: str, requested_tier: str, correction: str = "") -> str:
         messages = self.build_messages(message=message, context_blocks=context_blocks,
                                        tool_values=tool_values, correction=correction)
-        # تفضيل النداء النصي الحقيقي (usage/تكلفة فعلية) مع رجوع آمن للواجهة القديمة
-        if hasattr(self.gateway, "complete_text"):
-            out = self.gateway.complete_text(
-                task_profile=task_profile, messages=messages, requested_tier=requested_tier,
-                tenant_id=tenant_id, max_tokens=self.max_tokens, temperature=0.1)
-            self.last_usage = out.get("usage", {})
-            self.last_cost_egp = out.get("cost_egp", 0.0)
-            self.last_latency_ms = out.get("latency_ms", 0)
-        else:
-            out = self.gateway.complete(
-                task_profile=task_profile, messages=messages, requested_tier=requested_tier,
-                tenant_id=tenant_id, max_tokens=self.max_tokens, temperature=0.1)
-            self.last_usage, self.last_cost_egp, self.last_latency_ms = {}, 0.0, 0
+        if not hasattr(self.gateway, "complete_text"):
+            raise RuntimeError("gateway does not support real completions with token usage")
+        out = self.gateway.complete_text(
+            task_profile=task_profile, messages=messages, requested_tier=requested_tier,
+            tenant_id=tenant_id, max_tokens=self.max_tokens, temperature=0.1)
+        self.last_usage = out["usage"]
+        self.last_cost_egp = float(out["cost_egp"])
+        self.last_latency_ms = int(out["latency_ms"])
+        self.last_provider_id = out["provider_id"]
+        self.last_provider_slug = out["provider_slug"]
+        self.last_sovereignty_tier = out["sovereignty_tier"]
+        self.last_model_name = out["model"]
         return _extract_text(out).strip()
 
 
 def _extract_text(out: dict[str, Any]) -> str:
-    """يقرأ نص النموذج من استجابة متوافقة مع OpenAI، أو من محاكاة الاختبار."""
+    """يقرأ النص من استجابة البوابة المتوافقة مع OpenAI."""
     for key in ("text", "content", "answer"):
         if isinstance(out.get(key), str):
             return out[key]

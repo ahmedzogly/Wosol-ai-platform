@@ -22,6 +22,7 @@ header.topbar {
   display: flex; align-items: center; gap: 22px; flex-wrap: wrap;
   position: sticky; top: 0; z-index: 20;
 }
+#auth-status { color: #E7F2EC; opacity: 1; font-weight: 600; }
 .brand { display: flex; align-items: center; gap: 10px; }
 .brand .mark { display: flex; }
 .brand-text { display: flex; flex-direction: column; line-height: 1.15; }
@@ -78,7 +79,7 @@ main { max-width: 1200px; margin: 24px auto 64px; padding: 0 22px; }
 .card-head > .ghost, .card-head > .link, .card-head > .chip { margin-inline-start: auto; }
 
 /* ---------------------------------- عناصر ------------------------------- */
-input[type="text"], input[type="date"], select, textarea {
+input[type="text"], input[type="url"], input[type="password"], input[type="date"], select, textarea {
   font: inherit; padding: 10px 13px; border: 1px solid var(--line-strong);
   border-radius: 10px; background: #fff; color: var(--ink); min-width: 0; width: 100%;
 }
@@ -89,7 +90,25 @@ textarea { resize: vertical; line-height: 1.7; }
 .row { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
 .stack { display: grid; gap: 10px; }
 .field-label { font-size: .8rem; color: var(--muted); margin-bottom: -4px; }
+.provider-field { display: grid; gap: 4px; color: var(--muted); font-size: .82rem; }
+.provider-form { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 10px; align-items: end; margin-top: 14px; }
+.provider-form-actions { display: flex; gap: 8px; align-items: center; }
+.form-error { grid-column: 1 / -1; border: 1px solid #E7C3C3; background: #FBEFEF; color: var(--err); border-radius: 10px; padding: 10px 12px; }
 .hint { color: var(--muted); font-size: .76rem; }
+.upload-result { min-height: 0; font-size: .84rem; }
+.upload-result.success { color: var(--ok); }
+.upload-result.error { color: var(--err); }
+.upload-result:empty { display: none; }
+.upload-departments { border: 0; margin: 0; padding: 0; display: grid; gap: 7px; }
+.upload-departments legend { padding: 0; }
+.upload-department { display: flex; align-items: center; gap: 9px; border: 1px solid var(--line);
+  border-radius: 10px; padding: 8px 11px; cursor: pointer; background: #FCFDFC; }
+.upload-department:has(input:checked) { border-color: var(--brand-2); background: var(--brand-soft); }
+.upload-department input[type="checkbox"] { width: 17px; height: 17px; margin: 0; accent-color: var(--brand); }
+.upload-tags-summary { color: var(--muted); font-size: .78rem; }
+.source-acl-tags { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; margin-top: 7px; }
+.source-acl-tags small { color: var(--muted); font-size: .74rem; }
+.source-acl-tag { font-size: .68rem; }
 
 button.primary {
   background: var(--brand); color: #fff; border: 0; padding: 10px 20px;
@@ -138,6 +157,9 @@ button:disabled { opacity: .5; cursor: not-allowed; }
 
 /* --------------------------------- الجداول ------------------------------- */
 table { width: 100%; border-collapse: collapse; font-size: .88rem; }
+.documents-index { overflow-x: auto; margin-top: 14px; }
+.compact-documents { min-width: 610px; font-size: .78rem; }
+.compact-documents th, .compact-documents td { padding: 7px 8px; }
 th {
   background: #F2F6F3; color: var(--brand); padding: 10px; text-align: right;
   font-weight: 600; border-bottom: 1px solid var(--line-strong); font-size: .84rem;
@@ -167,9 +189,18 @@ tr:hover td { background: #FAFCFA; }
 
 .toast {
   position: fixed; bottom: 24px; left: 50%; transform: translateX(-50%);
-  background: var(--brand); color: #fff; padding: 11px 22px; border-radius: 999px;
-  font-size: .9rem; z-index: 60; box-shadow: 0 8px 24px rgba(15, 81, 50, .24);
+  width: max-content; max-width: min(460px, calc(100vw - 32px)); max-height: min(360px, 70vh);
+  overflow-y: auto; overflow-wrap: anywhere; background: var(--brand); color: #fff;
+  padding: 12px 16px; border-radius: 12px; font-size: .9rem; z-index: 60;
+  box-shadow: 0 8px 24px rgba(15, 81, 50, .24);
 }
+.toast-header { display: flex; align-items: flex-start; gap: 12px; justify-content: space-between; }
+.toast-title { min-width: 0; font-weight: 600; }
+.toast-close { flex: 0 0 auto; color: inherit; background: transparent; border: 0; padding: 0 4px;
+  font: inherit; font-size: 1.35rem; line-height: 1.2; cursor: pointer; }
+.toast-models { margin: 7px 24px 0 0; padding: 0; font-size: .8rem; }
+.toast-models li { overflow-wrap: anywhere; }
+.toast-models-more { opacity: .82; }
 
 .notice {
   border: 1px solid #EBDCB8; background: #FBF6EA; color: #6B4E0F;

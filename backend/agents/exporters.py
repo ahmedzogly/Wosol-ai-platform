@@ -5,10 +5,8 @@ backend/agents/exporters.py  ·  Agent-04 (WP-3)
 
   • **Excel (.xlsx):** ورقة نتائج (RTL، رؤوس مؤكدة، صفوف مُرقّمة) + ورقة مصادر +
     ورقة بيانات وصفية تحمل ختم سجل التدقيق (seq/hash) وتاريخ التوليد.
-  • **PDF عربي سليم:** بواسطة WeasyPrint (محرّك تخطيط + تشكيل عربي حقيقي عبر
-    HarfBuzz)، فلا حروف مقطّعة ولا معكوسة. عند غياب WeasyPrint يقع إلى
-    ReportLab + arabic-reshaper + python-bidi (تشكيل يدوي) — تدهور رشيق
-    موثّق بدل فشل صامت أو ملف تالف.
+  • **PDF عربي سليم:** بواسطة WeasyPrint وخط عربي موجود فعلياً. أي خطأ في
+    المحرّك أو الخط يفشل صراحةً؛ لا يُنشأ ملف بديل بصمت.
 
 قاعدة أمنية: المُصدِّر لا يقرأ من القاعدة مباشرة؛ يستلم بيانات جاهزة ومُنقّاة،
 ويسجّل كل تصدير في سجل التدقيق عبر `audit` إن مُرِّر.
@@ -18,6 +16,7 @@ from __future__ import annotations
 import datetime as _dt
 import io
 import os
+import re
 from dataclasses import dataclass, field
 from typing import Any, Sequence
 
@@ -59,6 +58,41 @@ def _font_path() -> str | None:
     return None
 
 
+def _format_cost_egp(value: float) -> str:
+    """Use the UI's two-place display, retaining up to six places for sub-piaster costs."""
+    from decimal import Decimal
+
+    amount = Decimal(str(value or 0))
+    if amount.is_zero():
+        return f"{amount:.2f}"
+    if abs(amount) < Decimal("0.01"):
+        whole, fractional = f"{amount:.6f}".split(".")
+        return f"{whole}.{fractional.rstrip('0').ljust(4, '0')}"
+    return f"{amount:.2f}"
+
+
+def _truncate_at_word(value: Any, limit: int) -> str:
+    """Truncate only at whitespace; never leave a partial word in an export."""
+    text = "" if value is None else str(value)
+    if len(text) <= limit:
+        return text
+
+    boundary = text.rfind(" ", 0, limit + 1)
+    if boundary > 0:
+        return text[:boundary].rstrip() + "…"
+
+    next_boundary = re.search(r"\s", text[limit:])
+    if next_boundary:
+        end = limit + next_boundary.start()
+        return text[:end].rstrip() + "…"
+    return text
+
+
+def _snippet_columns(columns: Sequence[Any]) -> set[int]:
+    return {index for index, column in enumerate(columns)
+            if "مقطع" in str(column).casefold() or "snippet" in str(column).casefold()}
+
+
 # ===========================================================================
 # 1) Excel
 # ===========================================================================
@@ -97,12 +131,16 @@ def to_xlsx(bundle: ExportBundle) -> bytes:
 
     # جدول النتائج
     start = 5
-    for j, col in enumerate(bundle.columns or ["البند", "القيمة"], start=1):
+    columns = bundle.columns or ["البند", "القيمة"]
+    snippet_columns = _snippet_columns(columns)
+    for j, col in enumerate(columns, start=1):
         c = ws.cell(row=start, column=j, value=col)
         c.fill, c.font, c.border = header_fill, header_font, border
         c.alignment = Alignment(horizontal="center", vertical="center")
     for i, row in enumerate(bundle.rows, start=1):
         for j, value in enumerate(row, start=1):
+            if j - 1 in snippet_columns:
+                value = _truncate_at_word(value, 180)
             c = ws.cell(row=start + i, column=j, value=value)
             c.border = border
             c.alignment = Alignment(horizontal="right", vertical="center")
@@ -119,7 +157,7 @@ def to_xlsx(bundle: ExportBundle) -> bytes:
         c.fill, c.font, c.border = header_fill, header_font, border
     for i, s in enumerate(bundle.sources, start=1):
         values = [i, s.get("filename", ""), s.get("page", ""),
-                  (s.get("snippet") or "")[:200], round(float(s.get("score") or 0), 4)]
+                  _truncate_at_word(s.get("snippet", ""), 220), round(float(s.get("score") or 0), 4)]
         for j, v in enumerate(values, start=1):
             c = src.cell(row=1 + i, column=j, value=v)
             c.border = border
@@ -137,7 +175,7 @@ def to_xlsx(bundle: ExportBundle) -> bytes:
         ("تاريخ التوليد (UTC)", bundle.generated_at.strftime("%Y-%m-%d %H:%M:%S")),
         ("رقم سجل التدقيق", bundle.audit_seq if bundle.audit_seq is not None else "—"),
         ("تجزئة سجل التدقيق", bundle.audit_hash or "—"),
-        ("تكلفة الاستعلام (ج.م)", f"{bundle.cost_egp:.6f}"),
+        ("تكلفة الاستعلام (ج.م)", _format_cost_egp(bundle.cost_egp)),
         ("الإجابة", bundle.answer),
     ]
     for i, (k, v) in enumerate(rows, start=1):
@@ -157,18 +195,21 @@ def to_xlsx(bundle: ExportBundle) -> bytes:
 # ===========================================================================
 def _html(bundle: ExportBundle) -> str:
     font = _font_path()
-    font_face = ""
-    if font:
-        font_face = (f"@font-face {{ font-family: 'Arabic'; "
-                     f"src: url('file://{font}'); }}")
-    rows_html = "".join(
-        "<tr>" + "".join(f"<td>{_esc(v)}</td>" for v in row) + "</tr>"
-        for row in bundle.rows) or "<tr><td colspan='9'>لا توجد صفوف جدولية</td></tr>"
+    if not font:
+        raise RuntimeError("لم يُعثر على خط عربي؛ يلزم تثبيت DejaVuSans أو ضبط SOVEREIGN_ARABIC_FONT")
+    font_face = (f"@font-face {{ font-family: 'Arabic'; "
+                 f"src: url('file://{font}'); }}")
     cols = bundle.columns or ["البند", "القيمة"]
-    head_html = "".join(f"<th>{_esc(c)}</th>" for c in cols)
+    snippet_columns = _snippet_columns(cols)
+    rows_html = "".join(
+        "<tr>" + "".join(
+            f"<td>{_pdf_text(_truncate_at_word(value, 180) if index in snippet_columns else value)}</td>"
+            for index, value in enumerate(row)) + "</tr>"
+        for row in bundle.rows) or "<tr><td colspan='9'>لا توجد صفوف جدولية</td></tr>"
+    head_html = "".join(f"<th>{_pdf_text(c)}</th>" for c in cols)
     src_rows = "".join(
-        f"<li><b>{_esc(s.get('filename', ''))}</b> — ص{s.get('page', '?')} · "
-        f"{_esc((s.get('snippet') or '')[:220])}</li>" for s in bundle.sources
+        f"<li><b>{_pdf_text(s.get('filename', ''))}</b> — ص{_pdf_text(s.get('page', '?'))} · "
+        f"{_pdf_text(_truncate_at_word(s.get('snippet', ''), 220))}</li>" for s in bundle.sources
     ) or "<li>لا مصادر مرافقة</li>"
     stamp = (f"سجل التدقيق: #{bundle.audit_seq} · {bundle.audit_hash[:24]}…"
              if bundle.audit_hash else "ختم التدقيق: غير متاح")
@@ -185,88 +226,59 @@ h1 {{ font-size: 17pt; color:#1F4E79; border-bottom:2px solid #1F4E79; padding-b
 table {{ width:100%; border-collapse:collapse; margin:10px 0; }}
 th {{ background:#1F4E79; color:#fff; padding:6px; font-size:10.5pt; }}
 td {{ border:1px solid #B7C9DB; padding:6px; text-align:right; }}
+bdi {{ direction:ltr; unicode-bidi:isolate; }}
 ul {{ padding-right:18px; }}
 .stamp {{ margin-top:18px; font-size:9pt; color:#666; border-top:1px dashed #bbb; padding-top:6px; }}
 </style></head><body>
 <div class="letterhead">{_esc(REPORT_LETTERHEAD)}</div>
-<h1>{_esc(bundle.title)}</h1>
-<div class="meta">المستأجر: {_esc(bundle.tenant_id)} · بواسطة: {_esc(bundle.generated_by)} ·
-التاريخ: {bundle.generated_at:%Y-%m-%d %H:%M} UTC · تكلفة الاستعلام: {bundle.cost_egp:.4f} ج.م</div>
-<div class="answer">{_esc(bundle.answer)}</div>
+<h1>{_pdf_text(bundle.title)}</h1>
+<div class="meta">المستأجر: {_pdf_text(bundle.tenant_id)} · بواسطة: {_pdf_text(bundle.generated_by)} ·
+التاريخ: <bdi dir="ltr" style="unicode-bidi:isolate">{_esc(bundle.generated_at.strftime('%Y-%m-%d %H:%M'))}</bdi> UTC · تكلفة الاستعلام: {_pdf_text(f'{_format_cost_egp(bundle.cost_egp)} ج.م')}</div>
+<div class="answer">{_pdf_text(bundle.answer)}</div>
 <table><thead><tr>{head_html}</tr></thead><tbody>{rows_html}</tbody></table>
 <h3>المصادر</h3><ul>{src_rows}</ul>
-<div class="stamp">{_esc(stamp)}</div>
+<div class="stamp">{_pdf_text(stamp)}</div>
 </body></html>"""
 
 
 def _esc(value: Any) -> str:
     text = "" if value is None else str(value)
-    return (text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;"))
+    return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+
+_NUMERIC_AMOUNT = re.compile(
+    r"(?<![\w])[-+]?(?:[0-9٠-٩]+(?:[.,٬٫][0-9٠-٩]+)*)(?:\s*%)?",
+    re.IGNORECASE,
+)
+_LTR_NUMERAL_TRANSLATION = str.maketrans("٠١٢٣٤٥٦٧٨٩٬٫", "0123456789,.")
+
+
+def _pdf_text(value: Any) -> str:
+    """Escape text and render numeric runs in an isolated, unambiguous LTR form."""
+    raw = "" if value is None else str(value)
+    raw = re.sub(r"(?<=[0-9٠-٩])\s*(ج\.م)", r" \1", raw)
+    parts: list[str] = []
+    offset = 0
+    for match in _NUMERIC_AMOUNT.finditer(raw):
+        parts.append(_esc(raw[offset:match.start()]))
+        # Arabic-Indic digits and separators are transliterated only in PDF output;
+        # the actual value is preserved while readers and extractors keep LTR order.
+        numeric = match.group().translate(_LTR_NUMERAL_TRANSLATION)
+        parts.append(f'<bdi dir="ltr" style="display: inline-block; direction: ltr; unicode-bidi: isolate">{_esc(numeric)}</bdi>')
+        offset = match.end()
+    parts.append(_esc(raw[offset:]))
+    return "".join(parts)
 
 
 def to_pdf(bundle: ExportBundle) -> tuple[bytes, str]:
-    """يُعيد (البايتات، اسم المحرّك المستخدم) — الشفافية جزء من العقد."""
+    """يُعيد PDF حقيقياً عبر WeasyPrint أو يرفع سبب الفشل دون محرّك بديل."""
     html = _html(bundle)
-    try:
-        import weasyprint                       # تشكيل عربي حقيقي + RTL
-        return weasyprint.HTML(string=html).write_pdf(), "weasyprint"
-    except Exception:  # noqa: BLE001 - تدهور رشيق
-        return _pdf_fallback(bundle), "reportlab+reshaper"
+    import weasyprint
 
-
-def _pdf_fallback(bundle: ExportBundle) -> bytes:
-    """تشكيل يدوي: arabic-reshaper + python-bidi، ثم ReportLab بخط عربي مضمّن."""
-    from reportlab.lib.pagesizes import A4
-    from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
-    from reportlab.lib.units import mm
-    from reportlab.pdfbase import pdfmetrics
-    from reportlab.pdfbase.ttfonts import TTFont
-    from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
-
-    font = _font_path()
-    if not font:
-        raise RuntimeError("no Arabic-capable TTF font found (set SOVEREIGN_ARABIC_FONT)")
-    pdfmetrics.registerFont(TTFont("Arabic", font))
-
-    def shape(text: str) -> str:
-        import arabic_reshaper
-        from bidi.algorithm import get_display
-        return get_display(arabic_reshaper.reshape(str(text)))
-
-    styles = getSampleStyleSheet()
-    title = ParagraphStyle("t", parent=styles["Title"], fontName="Arabic",
-                           fontSize=16, alignment=2)
-    body = ParagraphStyle("b", parent=styles["BodyText"], fontName="Arabic",
-                          fontSize=10.5, alignment=2, leading=16)
-    buf = io.BytesIO()
-    doc = SimpleDocTemplate(buf, pagesize=A4, rightMargin=16 * mm, leftMargin=16 * mm,
-                            topMargin=16 * mm, bottomMargin=16 * mm)
-    letterhead = ParagraphStyle("lh", parent=body, fontSize=9, textColor="#1F4E79")
-    story = [Paragraph(shape(REPORT_LETTERHEAD), letterhead), Spacer(1, 4),
-             Paragraph(shape(bundle.title), title), Spacer(1, 6)]
-    story.append(Paragraph(shape(f"المستأجر: {bundle.tenant_id} — بواسطة: {bundle.generated_by}"), body))
-    story.append(Spacer(1, 8))
-    for chunk in (bundle.answer or "").split("\n"):
-        story.append(Paragraph(shape(chunk), body))
-    if bundle.rows:
-        cols = bundle.columns or ["البند", "القيمة"]
-        data = [[shape(c) for c in cols]] + [[shape("" if v is None else v) for v in row]
-                                             for row in bundle.rows]
-        table = Table(data, repeatRows=1)
-        table.setStyle(TableStyle([
-            ("FONT", (0, 0), (-1, -1), "Arabic", 9.5),
-            ("BACKGROUND", (0, 0), (-1, 0), (0.12, 0.31, 0.47)),
-            ("TEXTCOLOR", (0, 0), (-1, 0), (1, 1, 1)),
-            ("GRID", (0, 0), (-1, -1), 0.5, (0.72, 0.79, 0.86)),
-            ("ALIGN", (0, 0), (-1, -1), "RIGHT"),
-            ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
-        ]))
-        story += [Spacer(1, 8), table]
-    if bundle.audit_hash:
-        story += [Spacer(1, 10),
-                  Paragraph(shape(f"سجل التدقيق #{bundle.audit_seq} — {bundle.audit_hash[:32]}…"), body)]
-    doc.build(story)
-    return buf.getvalue()
+    data = weasyprint.HTML(string=html).write_pdf()
+    if not data.startswith(b"%PDF-"):
+        raise RuntimeError("WeasyPrint لم يُنتج ملف PDF صالحاً")
+    return data, "weasyprint"
 
 
 # ===========================================================================

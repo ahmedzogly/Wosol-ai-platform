@@ -10,7 +10,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[3]
 COMPOSE = ROOT / "docker-compose.yml"
 REQUIRED = {
     "sovereign-lite": {"postgres", "redis", "api", "frontend"},
-    "enterprise-full": {"postgres", "redis", "api", "frontend", "keycloak", "langfuse"},
+    "enterprise-full": {"postgres", "redis", "api", "frontend", "keycloak", "langfuse", "nginx"},
     "air-gapped-gpu": {"postgres", "redis", "api", "frontend", "keycloak", "langfuse", "vllm"},
 }
 

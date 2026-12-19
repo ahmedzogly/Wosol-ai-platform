@@ -10,19 +10,18 @@ backend/pg_state.py  ·  Agent 01 (WP-1) — ربط طبقة التطبيق بـ
                   فوق `AuditRepo`، فتبقى `/v1/audit/entries` و`/v1/audit/verify`
                   كما هي لكن بقراءة من القاعدة.
 
-قاعدة الفشل: إن تعذّر الاتصال بقاعدة البيانات ولم يكن `APP_ENV=production`،
-يعود التطبيق إلى الذاكرة (تطوير فقط). في الإنتاج لا يوجد رجوع — الإقلاع يفشل
-عبر `security_boot.check_environment`.
+قاعدة الفشل: PostgreSQL مطلوب في جميع البيئات؛ فشل الاتصال أو غياب DSN يمنع
+الإقلاع. لا يوجد تخزين بديل في الذاكرة لمسارات التشغيل.
 """
 from __future__ import annotations
 
 import os
 import uuid
+from pathlib import Path
 from typing import Any, Iterable, Sequence
 
-DEFAULT_DSN = "postgresql://postgres@127.0.0.1:55432/sovereign"
-EMBED_MODEL = os.getenv("SOVEREIGNEG_EMBED_MODEL", "embeddinggemma-300m")
-EMBED_DIM = 1024  # عقد `chunks.embedding vector(1024)` — RFC-002
+EMBED_MODEL = os.getenv("EMBEDDING_MODEL", os.getenv("SOVEREIGNEG_EMBED_MODEL", "embeddinggemma-300m"))
+EMBED_DIM = int(os.getenv("EMBEDDING_DIM", "768"))
 
 
 def _fail_closed() -> bool:
@@ -38,46 +37,103 @@ class PgRag:
     def __init__(self, factory, *, tenant_id: str, embedder=None) -> None:
         from db.repositories import DocumentRepo
         from rag.pg_store import PgVectorStore
-        from rag.ports import HashingEmbedder
 
         self.f = factory
         self.tenant_id = tenant_id
         self.docs = DocumentRepo(factory)
         self.store = PgVectorStore(factory)
-        self.embedder = embedder or HashingEmbedder(dim=EMBED_DIM, model_id=EMBED_MODEL)
+        self.embedder = embedder
         self._collections: dict[str, Any] = {}
         self._degraded: str | None = None
-        self.aliases: dict[str, str] = {}          # معرّف خارجي → UUID داخلي
-        self.reverse_aliases: dict[str, str] = {}   # UUID داخلي → معرّف خارجي
+        self.aliases: dict[tuple[str, str], str] = {}
+        self.reverse_aliases: dict[tuple[str, str], str] = {}
 
     # ------------------------------------------------------------------
     @property
     def degraded_reason(self) -> str | None:
         return self._degraded
 
-    def load_aliases(self) -> None:
-        """يقرأ معرّفات المستندات الخارجية المحفوظة سابقاً (عمود documents.external_id)."""
+    def load_aliases(self, tenant_id: str | None = None) -> None:
+        """يحمّل المعرّفات الخارجية مع نطاق المستأجر؛ لا تُشارك الخرائط بين المستأجرين."""
         try:
             with self.f.connection() as conn, conn.cursor() as cur:
-                cur.execute("SELECT id, external_id FROM documents WHERE tenant_id = %s "
-                            "AND external_id IS NOT NULL", (self.tenant_id,))
+                if tenant_id is None:
+                    cur.execute("SELECT id, external_id, tenant_id FROM documents "
+                                "WHERE external_id IS NOT NULL")
+                else:
+                    cur.execute("SELECT id, external_id, tenant_id FROM documents "
+                                "WHERE tenant_id = %s AND external_id IS NOT NULL", (tenant_id,))
                 for row in cur.fetchall():
-                    self._bind_alias(row["external_id"], str(row["id"]))
-        except Exception:  # noqa: BLE001 - العمود اختياري في قواعد قديمة
-            self._degraded = (self._degraded or "") + " external_id column unavailable"
+                    self._bind_alias(row["external_id"], str(row["id"]), str(row["tenant_id"]))
+        except Exception as exc:  # noqa: BLE001
+            raise RuntimeError("required documents.external_id migration is missing") from exc
 
-    def _spec(self, resource_tag: str, name_ar: str):
+    def load_collections(self, tenant_id: str | None = None) -> None:
+        """يحمّل المجموعات لكل مستأجر مع رفض أي بُعد غير مدعوم أو فهرس ملتبس."""
+        from rag.pg_store import EmbeddingModelMismatch, IndexSpec
+
+        try:
+            with self.f.connection() as conn, conn.cursor() as cur:
+                if tenant_id is None:
+                    cur.execute("SELECT id, tenant_id, resource_tag, embedding_model_id, embedding_dim "
+                                "FROM collections ORDER BY created_at ASC")
+                else:
+                    cur.execute("SELECT id, tenant_id, resource_tag, embedding_model_id, embedding_dim "
+                                "FROM collections WHERE tenant_id = %s ORDER BY created_at ASC",
+                                (tenant_id,))
+                for row in cur.fetchall():
+                    dim = int(row["embedding_dim"])
+                    if dim not in IndexSpec.SUPPORTED_DIMS:
+                        raise EmbeddingModelMismatch(
+                            f"unsupported collection dimension {dim}",
+                            expected=(row["embedding_model_id"], EMBED_DIM),
+                            got=(row["embedding_model_id"], dim))
+                    key = self._collection_key(str(row["tenant_id"]), row["resource_tag"])
+                    spec = IndexSpec(collection_id=str(row["id"]),
+                                     embedding_model_id=row["embedding_model_id"],
+                                     embedding_dim=dim)
+                    prior = self._collections.get(key)
+                    if prior is not None and (prior.embedding_model_id, prior.embedding_dim) != (
+                            spec.embedding_model_id, spec.embedding_dim):
+                        raise EmbeddingModelMismatch(
+                            f"multiple embedding indexes found for {row['resource_tag']!r}",
+                            expected=(prior.embedding_model_id, prior.embedding_dim),
+                            got=(spec.embedding_model_id, spec.embedding_dim))
+                    self._collections[key] = spec
+                    if str(row["tenant_id"]) == self.tenant_id:
+                        self._collections[row["resource_tag"]] = spec
+        except Exception as exc:  # noqa: BLE001
+            raise RuntimeError("failed to load PostgreSQL collection metadata") from exc
+
+    @staticmethod
+    def _collection_key(tenant_id: str, resource_tag: str) -> str:
+        return f"{tenant_id}:{resource_tag}"
+
+    def _require_embedder(self):
+        if self.embedder is None:
+            raise RuntimeError("a real Gateway-backed embedding provider is required")
+        return self.embedder
+
+    def _spec(self, resource_tag: str, name_ar: str, tenant_id: str):
         from rag.pg_store import IndexSpec
 
-        if resource_tag in self._collections:
-            return self._collections[resource_tag]
+        embedder = self._require_embedder()
+        key = self._collection_key(tenant_id, resource_tag)
+        existing = self._collections.get(key)
+        if existing is None and tenant_id == self.tenant_id:
+            existing = self._collections.get(resource_tag)
+        if existing is not None:
+            existing.assert_matches(embedder.model_id, embedder.dim)
+            return existing
         collection_id = self.docs.ensure_collection(
-            tenant_id=self.tenant_id, name_ar=name_ar[:60], resource_tag=resource_tag,
-            embedding_model_id=self.embedder.model_id, embedding_dim=self.embedder.dim,
+            tenant_id=tenant_id, name_ar=name_ar[:60], resource_tag=resource_tag,
+            embedding_model_id=embedder.model_id, embedding_dim=embedder.dim,
             dept_id=None)
-        spec = IndexSpec(collection_id=collection_id, embedding_model_id=self.embedder.model_id,
-                         embedding_dim=self.embedder.dim)
-        self._collections[resource_tag] = spec
+        spec = IndexSpec(collection_id=collection_id, embedding_model_id=embedder.model_id,
+                         embedding_dim=embedder.dim)
+        self._collections[key] = spec
+        if tenant_id == self.tenant_id:
+            self._collections[resource_tag] = spec
         return spec
 
     # ------------------------- الكتابة (ingest) -------------------------
@@ -94,19 +150,17 @@ class PgRag:
         from rag.ports import Chunk
 
         tags = tuple(t for t in acl_tags if t)
+        embedder = self._require_embedder()
         if not tags:
             raise IngestionError("acl_tags are required (fail-closed): document would be unreadable")
-        if tenant_id != self.tenant_id:
-            raise IngestionError("tenant mismatch in ingest")
-
-        # العقد: documents.id UUID — المعرّفات الرمزية تُحوّل عبر تعيين ثابت
-        doc_id = _as_uuid(document_id) or str(uuid.uuid4())   # UUID داخلي للعقد
-        self._bind_alias(document_id, doc_id)
+        # العقد: UUID داخلي مشتق من المستأجر والمعرّف الخارجي، لتجنّب التصادم بين المستأجرين.
+        doc_id = _as_uuid(document_id, tenant_id) or str(uuid.uuid4())
+        self._bind_alias(document_id, doc_id, tenant_id)
         if document_id:
-            self._delete_document(doc_id)   # استبدال صريح: لا تصادم على المفتاح
+            self._delete_document(doc_id, tenant_id)
         mime = detect_mime(filename, mime_type)
         sha = hashlib.sha256(data).hexdigest()
-        spec = self._spec(tags[0], filename)
+        spec = self._spec(tags[0], filename, tenant_id)
         try:
             parsed = _parse_any(data, filename, mime)
         except Exception as exc:  # noqa: BLE001
@@ -119,82 +173,109 @@ class PgRag:
                                   status="quarantined",
                                   error="no extractable text (likely scanned document without OCR)")
 
-        chunks = chunk_document(parsed, acl_tags=tags, embedding_model_id=self.embedder.model_id)
+        from agents.pii import redact_for_llm
+        for page in parsed.pages:
+            page.text = redact_for_llm(page.text)
+
+        chunks = chunk_document(parsed, acl_tags=tags, embedding_model_id=embedder.model_id)
         if not chunks:
             return DocumentRecord(id=doc_id, filename=filename, mime_type=mime, sha256=sha,
                                   status="quarantined", error="chunking produced no chunks")
 
+        vectors = embedder.embed_documents(
+            [index_text(c.content) for c in chunks], tenant_id=tenant_id)
+        if len(vectors) != len(chunks):
+            raise RuntimeError(
+                f"embedding provider returned {len(vectors)} vectors for {len(chunks)} chunks")
         doc_id = self.docs.create_document(
-            doc_id=doc_id, tenant_id=self.tenant_id,
+            doc_id=doc_id, tenant_id=tenant_id,
             collection_id=spec.collection_id, filename=filename,
             mime_type=mime, sha256=sha, pages=len(parsed.pages),
             pii_redacted=True)     # المعرّف الفعلي (قد يكون صفاً قائماً بنفس البصمة)
-        self._bind_alias(document_id, doc_id)
-        vectors = self.embedder.embed_documents([index_text(c.content) for c in chunks])
+        self._bind_alias(document_id, doc_id, tenant_id)
         rows = [Chunk(ordinal=c.ordinal, content=c.content, page=c.page,
                       section_path=c.section_path, acl_tags=tuple(tags),
-                      embedding_model_id=self.embedder.model_id, embedding=v)
-                for c, v in zip(chunks, vectors)]
-        self.store.upsert(rows, tenant_id=self.tenant_id, document_id=doc_id,
-                          filename=filename, collection=spec)
-        self.docs.set_document_status(doc_id, "indexed")
+                      embedding_model_id=embedder.model_id, embedding=v)
+                for c, v in zip(chunks, vectors, strict=True)]
         try:
-            self.docs.set_external_id(doc_id, str(document_id)) if document_id else None
-        except Exception:  # noqa: BLE001
-            pass
+            self.store.upsert(rows, tenant_id=tenant_id, document_id=doc_id,
+                              filename=filename, collection=spec)
+            if document_id:
+                self.docs.set_external_id(doc_id, str(document_id), tenant_id=tenant_id)
+            self.docs.set_document_status(doc_id, "indexed")
+        except Exception as exc:
+            self.docs.set_document_status(doc_id, "failed", f"{type(exc).__name__}: {exc}")
+            raise
         return DocumentRecord(id=doc_id, filename=filename, mime_type=mime, sha256=sha,
                               status="indexed", pages=len(parsed.pages), chunks=len(rows),
                               pii_redacted=True)
 
     # ---------------------- معرّفات خارجية ↔ UUID ----------------------
-    def _bind_alias(self, external: str | None, internal: str) -> None:
+    def _bind_alias(self, external: str | None, internal: str, tenant_id: str) -> None:
         if external:
-            self.aliases[str(external)] = internal
-            self.reverse_aliases[internal] = str(external)
+            key = (tenant_id, str(external))
+            self.aliases[key] = internal
+            self.reverse_aliases[(tenant_id, internal)] = str(external)
 
-    def external_id(self, internal_or_external: str) -> str:
-        """يُعيد المعرّف الخارجي (المفهوم للمستخدم/العقود) بدل UUID الداخلي."""
-        return self.reverse_aliases.get(str(internal_or_external), str(internal_or_external))
+    def internal_id(self, external_or_internal: str, tenant_id: str) -> str:
+        return self.aliases.get((tenant_id, str(external_or_internal)), str(external_or_internal))
 
-    def map_hit(self, hit):
-        hit.document_id = self.external_id(hit.document_id)
+    def external_id(self, internal_or_external: str, tenant_id: str | None = None) -> str:
+        tenant = tenant_id or self.tenant_id
+        return self.reverse_aliases.get((tenant, str(internal_or_external)), str(internal_or_external))
+
+    def map_hit(self, hit, tenant_id: str):
+        hit.document_id = self.external_id(hit.document_id, tenant_id)
         return hit
 
-    def _delete_document(self, doc_id: str) -> None:
+    def _delete_document(self, doc_id: str, tenant_id: str) -> None:
         with self.f.transaction() as conn, conn.cursor() as cur:
-            cur.execute("DELETE FROM chunks WHERE document_id = %s", (doc_id,))
-            cur.execute("DELETE FROM documents WHERE id = %s", (doc_id,))
+            cur.execute("DELETE FROM documents WHERE id = %s AND tenant_id = %s", (doc_id, tenant_id))
 
     # ------------------------- القراءة (search) -------------------------
     def search(self, query: str, *, ctx, policies, top_k: int = 8):
         from rag.acl import build_filter
         from rag.arabic_normalize import index_text
-        from rag.pipeline import IngestionError
 
         acl = build_filter(ctx, policies)
         if not acl.allowed_tags:
             return []
-        try:
-            vector = self.embedder.embed_query(index_text(query))
-        except Exception as exc:  # noqa: BLE001 - فشل المزوّد لا يكسر المحادثة
-            self._degraded = f"embedding provider failed: {type(exc).__name__}"
+        embedder = self._require_embedder()
+        self.load_collections(acl.tenant_id)
+        prefix = f"{acl.tenant_id}:"
+        all_specs = {spec.collection_id: spec for key, spec in self._collections.items()
+                     if key.startswith(prefix)}
+        candidate_specs = []
+        for spec in all_specs.values():
+            if not self.store.has_acl_visible_chunks(acl=acl, index=spec):
+                continue
+            spec.assert_matches(embedder.model_id, embedder.dim)
+            if self.store.has_searchable_chunks(acl=acl, index=spec, model_id=embedder.model_id):
+                candidate_specs.append(spec)
+        if not candidate_specs:
             return []
+
+        try:
+            vector = embedder.embed_query(index_text(query), tenant_id=acl.tenant_id)
+        except Exception as exc:  # noqa: BLE001
+            self._degraded = f"embedding provider failed: {type(exc).__name__}"
+            raise RuntimeError(f"تعذّر إنشاء تضمين حقيقي للسؤال: {type(exc).__name__}") from exc
 
         merged: list[Any] = []
         seen: set[str] = set()
-        for tag in acl.allowed_tags:
-            spec = self._collections.get(tag)
-            if spec is None:
-                continue
+        for spec in candidate_specs:
             if len(vector) != spec.embedding_dim:
-                self._degraded = f"embedding dimension {len(vector)} != index {spec.embedding_dim}"
-                continue
+                from rag.pg_store import EmbeddingModelMismatch
+                raise EmbeddingModelMismatch(
+                    f"embedding dimension {len(vector)} != index {spec.embedding_dim}",
+                    expected=(spec.embedding_model_id, spec.embedding_dim),
+                    got=(embedder.model_id, len(vector)))
             for hit in self.store.search(query_vector=vector, query_text=index_text(query),
                                          acl=acl, top_k=top_k, index=spec,
-                                         model_id=self.embedder.model_id):
+                                         model_id=embedder.model_id):
                 if hit.chunk_id not in seen:
                     seen.add(hit.chunk_id)
-                    merged.append(self.map_hit(hit))
+                    merged.append(self.map_hit(hit, acl.tenant_id))
         merged.sort(key=lambda h: h.score, reverse=True)
         return merged[:top_k]
 
@@ -209,14 +290,15 @@ class PgLedger:
         self.repo = audit_repo
 
     def append(self, **fields: Any) -> dict[str, Any]:
+        tenant_id = _as_uuid(fields.get("tenant_id"))
         outcome = self.repo.append_with_retry(
             action=fields.get("action", "event"),
-            tenant_id=_as_uuid(fields.get("tenant_id")),
-            user_id=_as_uuid(fields.get("user_id")),
+            tenant_id=tenant_id,
+            user_id=_as_uuid(fields.get("user_id"), tenant_id),
             provider_id=_as_uuid(fields.get("provider_id")),
             model_name=fields.get("model_name"),
             sovereignty_tier=_tier_value(fields.get("sovereignty_tier")),
-            doc_ids=list(fields.get("doc_ids") or ()),
+            doc_ids=[_as_uuid(doc_id, tenant_id) for doc_id in (fields.get("doc_ids") or ())],
             cost_egp=float(fields.get("cost_egp") or 0.0),
             payload_digest=fields.get("payload_digest") or "")
         return {"seq": outcome.seq, "prev_hash": outcome.prev_hash,
@@ -230,22 +312,22 @@ class PgLedger:
     def verify_all(self) -> dict[str, Any]:
         return self.repo.verify_all_tenants()
 
-    def to_rows(self, limit: int = 500) -> list[dict[str, Any]]:
-        rows = self.repo.entries(tenant_id=None, limit=limit)
+    def to_rows(self, limit: int = 500, *, tenant_id: str | None = None) -> list[dict[str, Any]]:
+        rows = self.repo.entries(tenant_id=tenant_id, limit=limit)
         return [dict(r) for r in rows]
 
 
-def _as_uuid(value: Any) -> str | None:
-    """أعمدة المعرّفات في العقد UUID: نحوّل أي معرّف رمزي (prov-0001/u-hr) إلى uuid5 ثابت.
-
-    التطابق محفوظ (نفس المدخل ⇒ نفس UUID)، ولا تُفقد قابلية التتبع في التدقيق.
-    """
+def _as_uuid(value: Any, tenant_id: str | None = None) -> str | None:
+    """يحافظ على UUID الحقيقي ويحوّل المعرّفات غير UUID إلى مساحة المستأجر."""
     if value in (None, ""):
         return None
     try:
         return str(uuid.UUID(str(value)))
     except (ValueError, AttributeError, TypeError):
-        return str(uuid.uuid5(uuid.NAMESPACE_URL, f"sovereign:{value}"))
+        if tenant_id is None:
+            raise ValueError(f"identifier must be a UUID: {value!r}") from None
+        namespace = uuid.uuid5(uuid.NAMESPACE_URL, f"sovereign-tenant:{tenant_id}")
+        return str(uuid.uuid5(namespace, str(value)))
 
 
 def _parse_any(data: bytes, filename: str, mime: str):
@@ -283,33 +365,65 @@ def _tier_value(tier: Any) -> str | None:
 # ---------------------------------------------------------------------------
 # 3) التهيئة
 # ---------------------------------------------------------------------------
+def _apply_migrations(factory) -> None:
+    """يشغّل migrations متكررة وآمنة قبل تحميل أي مستودع يحتاج أعمدتها."""
+    candidates = (
+        Path(__file__).resolve().parent / "infra" / "migrations",
+        Path(__file__).resolve().parents[1] / "infra" / "migrations",
+    )
+    migration_dir = next((path for path in candidates if path.is_dir()), None)
+    if migration_dir is None:
+        raise RuntimeError("required infra/migrations directory is missing")
+    migrations = sorted(migration_dir.glob("*.sql"))
+    if not migrations:
+        raise RuntimeError("no PostgreSQL migrations found")
+    with factory.transaction() as conn, conn.cursor() as cur:
+        cur.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", ("wosol:schema:migrations",))
+        for migration in migrations:
+            cur.execute(migration.read_text(encoding="utf-8"), prepare=False)
+
+
 class PgBoot:
-    """يُهيّئ الاتصال والمستأجر والمسارات. يعيد `None` إن لم تتوفر قاعدة (تطوير)."""
+    """يهيّئ اتصال PostgreSQL والمستأجر والمستودعات المطلوبة للتشغيل."""
 
     def __init__(self, dsn: str, *, tenant_slug: str, tenant_name_ar: str,
-                 existing_tenant_id: str | None = None) -> None:
+                 existing_tenant_id: str | None = None, create_tenant: bool = False) -> None:
         from db.connection import PoolFactory, ensure_tenant
         from db.audit_repo import AuditRepo
+        from db.repositories import AclPolicyRepo, HitlRepo, ProviderRepo
 
         self.dsn = dsn
         self.factory = PoolFactory(dsn, min_size=1, max_size=5)
-        # نشرك معرّفاً ثابتاً (مثل seed.sql) كي تتطابق المستندات والسجلات
-        self.tenant_id = existing_tenant_id or str(uuid.uuid5(uuid.NAMESPACE_DNS, tenant_slug))
-        ensure_tenant(self.factory, self.tenant_id, slug=tenant_slug, name_ar=tenant_name_ar,
-                      max_tier="egypt_sovereign")
+        _apply_migrations(self.factory)
+        # نشترط معرّف المستأجر الثابت من البيئة/وضع العرض المحلي.
+        if existing_tenant_id is None:
+            raise RuntimeError("an explicit tenant UUID is required")
+        self.tenant_id = str(uuid.UUID(existing_tenant_id))
+        if create_tenant:
+            ensure_tenant(self.factory, self.tenant_id, slug=tenant_slug, name_ar=tenant_name_ar,
+                          max_tier="egypt_sovereign")
+        else:
+            with self.factory.connection() as conn, conn.cursor() as cur:
+                cur.execute("SELECT id FROM tenants WHERE id = %s", (self.tenant_id,))
+                if cur.fetchone() is None:
+                    raise RuntimeError("DEFAULT_TENANT_ID does not exist in PostgreSQL")
         self.rag = PgRag(self.factory, tenant_id=self.tenant_id)
+        self.rag.load_collections()
         self.rag.load_aliases()
         self.ledger = PgLedger(AuditRepo(self.factory))
+        self.providers = ProviderRepo(self.factory)
+        self.hitl = HitlRepo(self.factory)
+        self.acl_policies = AclPolicyRepo(self.factory)
 
 
 def boot_pg(*, tenant_slug: str, tenant_name_ar: str,
-            existing_tenant_id: str | None = None) -> PgBoot | None:
+            existing_tenant_id: str | None = None, create_tenant: bool = False) -> PgBoot:
     """محاولة واحدة للاتصال. في الإنتاج: أي فشل = استثناء (fail-closed)."""
-    dsn = os.getenv("DATABASE_DSN", DEFAULT_DSN)
+    dsn = os.getenv("DATABASE_DSN") or os.getenv("DB_DSN")
+    if not dsn:
+        raise RuntimeError("DATABASE_DSN or DB_DSN is required; memory storage is disabled")
     try:
         return PgBoot(dsn, tenant_slug=tenant_slug, tenant_name_ar=tenant_name_ar,
-                      existing_tenant_id=existing_tenant_id)
+                      existing_tenant_id=existing_tenant_id, create_tenant=create_tenant)
     except Exception as exc:  # noqa: BLE001
-        if _fail_closed():
-            raise RuntimeError(f"PostgreSQL is required in production: {exc}") from exc
-        return None
+        raise RuntimeError(f"PostgreSQL is required; startup refused: {type(exc).__name__}") from exc

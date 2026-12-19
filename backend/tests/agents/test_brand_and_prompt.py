@@ -69,6 +69,15 @@ def test_pdf_html_contains_letterhead():
     assert 'dir="rtl"' in html
 
 
+def test_pdf_isolates_western_and_arabic_indic_amounts():
+    from agents.exporters import _html
+    bundle = _bundle()
+    bundle.answer = "المبلغ 22,244.45 ج.م، والرصيد ٤٨٬٠٠٠ ج.م"
+    html = _html(bundle)
+    assert '<bdi dir="ltr" style="display: inline-block; direction: ltr; unicode-bidi: isolate">22,244.45</bdi> ج.م' in html
+    assert '<bdi dir="ltr" style="display: inline-block; direction: ltr; unicode-bidi: isolate">48,000</bdi> ج.م' in html
+
+
 # ------------------------------ موجه النظام --------------------------------
 def test_prompt_forbids_internal_names_and_boilerplate():
     assert "وصول" in SYSTEM_PROMPT
@@ -92,7 +101,8 @@ class _FakeGateway:
                       tenant_id=None, max_tokens=700, temperature=0.1):
         self.messages = messages
         return {"text": "الإجازة السنوية 21 يوماً [1].", "usage": {}, "cost_egp": 0.0,
-                "latency_ms": 1}
+                "latency_ms": 1, "provider_id": "test-provider", "provider_slug": "test-provider",
+                "sovereignty_tier": "air_gapped", "model": "test-model"}
 
 
 def test_build_messages_uses_the_purified_prompt():

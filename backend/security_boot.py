@@ -112,7 +112,7 @@ def check_environment(env: dict[str, str] | None = None) -> BootReport:
     env = env if env is not None else dict(os.environ)
     app_env = (env.get("APP_ENV") or "development").lower()
     production = app_env == "production"
-    demo_auth = (env.get("DEMO_AUTH_ENABLED") or "true").lower() in ("1", "true", "yes")
+    demo_auth = (env.get("DEMO_AUTH_ENABLED") or "false").lower() in ("1", "true", "yes")
     problems: list[str] = []
 
     if production and demo_auth:
@@ -133,11 +133,11 @@ def check_environment(env: dict[str, str] | None = None) -> BootReport:
             except Exception:  # noqa: BLE001
                 problems.append("PROVIDER_KEY_ENC_KEY is not valid base64")
 
-        dsn = env.get("DATABASE_DSN") or ""
+        dsn = env.get("DATABASE_DSN") or env.get("DB_DSN") or ""
         if not dsn:
-            problems.append("DATABASE_DSN is required in production")
+            problems.append("DATABASE_DSN or DB_DSN is required in production")
         elif re.search(r"://[^:]+:(postgres|password|changeme|root)@", dsn, re.I):
-            problems.append("DATABASE_DSN contains a default/weak password")
+            problems.append("DATABASE_DSN or DB_DSN contains a default/weak password")
 
         if (env.get("EGRESS_MODE") or "air_gapped") not in ("air_gapped", "restricted"):
             problems.append("EGRESS_MODE must be air_gapped or restricted in production")

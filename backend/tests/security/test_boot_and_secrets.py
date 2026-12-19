@@ -140,8 +140,13 @@ def test_api_validation_error_and_401_do_not_echo_secret():
     # 401: هوية مجهولة
     r401 = client.get("/v1/admin/providers", headers={"x-demo-user": "nobody"})
     assert r401.status_code == 401 and FAKE_KEY not in r401.text
-    # 422: base_url غير صالح مع مفتاح في الحمولة
-    bad = {**body, "base_url": "http://169.254.169.254/v1"}
+    # global_cloud يُرفض قبل الوصول إلى SSRF في وضع السيادة الأعلى.
+    blocked = client.post("/v1/admin/providers", json=body,
+                          headers={"x-demo-user": "auditor"})
+    assert blocked.status_code == 403 and FAKE_KEY not in blocked.text
+    # 422: URL غير صالح مع tier مسموح حتى يصل التنفيذ إلى حارس SSRF.
+    bad = {**body, "base_url": "http://169.254.169.254/v1",
+           "sovereignty_tier": "air_gapped"}
     r422 = client.post("/v1/admin/providers", json=bad, headers={"x-demo-user": "auditor"})
     assert r422.status_code == 422 and FAKE_KEY not in r422.text
     # سجل التدقيق لا يحتوي المفتاح

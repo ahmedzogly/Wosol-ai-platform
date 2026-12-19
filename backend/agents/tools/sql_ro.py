@@ -21,7 +21,7 @@ FORBIDDEN_KEYWORDS = {
     "insert", "update", "delete", "drop", "alter", "create", "truncate", "grant",
     "revoke", "copy", "vacuum", "analyze", "reindex", "cluster", "refresh", "call",
     "do", "execute", "prepare", "deallocate", "listen", "notify", "load", "lock",
-    "set", "reset", "begin", "commit", "rollback", "savepoint", "merge",
+    "set", "reset", "begin", "commit", "rollback", "savepoint", "merge", "with",
 }
 FORBIDDEN_FUNCTIONS = {
     "pg_read_file", "pg_read_binary_file", "pg_ls_dir", "pg_stat_file", "pg_sleep",
@@ -88,6 +88,11 @@ class ReadOnlySql:
         if not (tokens & self.allowed):
             raise SqlRejected(
                 "query must read from an approved view: " + ", ".join(sorted(self.allowed)))
+        for match in re.finditer(r"\b(?:from|join)\s+([a-z_][a-z0-9_.]*)", lowered):
+            target = match.group(1)
+            if "." in target or target not in self.allowed:
+                raise SqlRejected(
+                    "query must read only from approved views: " + ", ".join(sorted(self.allowed)))
         return self._enforce_limit(text)
 
     def _enforce_limit(self, text: str) -> str:
@@ -99,8 +104,20 @@ class ReadOnlySql:
         return text
 
     # ------------------------- التنفيذ -------------------------
-    def run(self, sql: str) -> SqlResult:
+    def run(self, sql: str, *, tenant_id: str | None = None) -> SqlResult:
         safe = self.validate(sql)
+        exec_sql = safe
+        exec_params: list[str] | None = None
+        if tenant_id is not None:
+            tokens = set(re.findall(r"[a-z_][a-z0-9_]*", safe.lower()))
+            refs = sorted(tokens & self.allowed)
+            ctes = ", ".join(
+                f"{view} AS (SELECT * FROM public.{view} WHERE tenant_id = %s::uuid)"
+                for view in refs
+            )
+            exec_sql = f"WITH {ctes} {safe}"
+            exec_params = [tenant_id] * len(refs)
+
         import time
         t0 = time.perf_counter()
         with self.f.transaction() as conn, conn.cursor() as cur:
@@ -108,7 +125,10 @@ class ReadOnlySql:
             # SET لا يقبل معاملات مربوطة ⇒ قيمة عددية مُتحقَّقة صراحةً
             cur.execute(f"SET LOCAL statement_timeout = {int(self.timeout_ms)}")
             cur.execute("SET LOCAL transaction_read_only = on")
-            cur.execute(safe)
+            if exec_params is not None:
+                cur.execute(exec_sql, exec_params)
+            else:
+                cur.execute(exec_sql)
             rows = cur.fetchall() or []
             columns = [d.name for d in (cur.description or [])]
             data = [tuple(r.values() if isinstance(r, dict) else r) for r in rows]

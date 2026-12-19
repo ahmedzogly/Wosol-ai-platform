@@ -32,6 +32,7 @@ from gateway.policy import PolicyViolation, Tier
 from gateway.ssrf import SSRFError
 from rag.acl import ACLPolicy, AclContext, build_filter
 from auth.oidc import AuthError, OidcValidator, demo_auth_enabled
+from common.tenant_rate_limit import TenantRateLimiter
 from pg_state import EMBED_DIM, EMBED_MODEL, boot_pg
 from rag.sovereign_embedder import SovereignEmbedder
 
@@ -139,6 +140,9 @@ class AppState:
 STATE = AppState()
 STATE.startup_guard()
 
+# Enforce tenant quotas only after current_user has verified the identity.
+TENANT_RATE_LIMITER = TenantRateLimiter(rate_per_second=20, burst=40)
+
 
 # --------------------------------------------------------------------------
 # المصادقة (تطوير): ترويسات JWT مبسّطة — في الإنتاج Keycloak OIDC حقيقي
@@ -178,8 +182,11 @@ def current_user(request: Request) -> CurrentUser:
             # لا تفاصيل: سبب الفشل لا يُكشف للمُهاجم
             raise HTTPException(status_code=401, detail="invalid token",
                                 headers={"WWW-Authenticate": "Bearer"}) from None
-        return CurrentUser(tenant_id=ident.tenant_id, dept_id=ident.dept_id,
+        user = CurrentUser(tenant_id=ident.tenant_id, dept_id=ident.dept_id,
                            roles=ident.roles, user_id=ident.user_id)
+        if not TENANT_RATE_LIMITER.allow(user.tenant_id):
+            raise HTTPException(status_code=429, detail="tenant rate limit exceeded")
+        return user
 
     if not demo_auth_enabled():
         raise HTTPException(status_code=401, detail="authentication is not configured")
@@ -200,7 +207,10 @@ def current_user(request: Request) -> CurrentUser:
     }
     if who not in table:
         raise HTTPException(status_code=401, detail="unknown demo user")
-    return table[who]
+    user = table[who]
+    if not TENANT_RATE_LIMITER.allow(user.tenant_id):
+        raise HTTPException(status_code=429, detail="tenant rate limit exceeded")
+    return user
 
 
 # --------------------------------------------------------------------------

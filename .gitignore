@@ -11,3 +11,6 @@ dist/
 .env_tmp*
 .pg_pass*
 tmp_audit_sample.pdf
+infra/certs/*.crt
+infra/certs/*.key
+infra/certs/*.pem

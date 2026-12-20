@@ -66,7 +66,7 @@ class NumberGateStream:
             | self.verifier.allowed_set(retrieved_chunks, wildcard=False)
         )
         self._buf = ""
-        self._mode: str | None = None   # None | "num" | "num_space" | "bracket" | "sign"
+        self._mode: str | None = None   # None | "num" | "num_space" | "ord_after_paren" | "bracket" | "sign"
         self._at_line_start = True
         self._prev_tail = ""
         self._emitted_parts: list[str] = []
@@ -126,12 +126,25 @@ class NumberGateStream:
                     self._buf = ""
                     self._mode = None
             elif self._mode == "num":
+                if ch == ")" and self._at_line_start:
+                    norm_cur = self.verifier.normalize_digits(self._buf)
+                    if re.fullmatch(r"\d{1,2}", norm_cur) and Decimal(norm_cur) < 20:
+                        self._buf += ch
+                        self._mode = "ord_after_paren"
+                        i += 1
+                        continue
                 if ch in _NUM_CONT_CHARS:
                     self._buf += ch
                     i += 1
                 elif ch in " \t\u00a0\u202f":
                     self._mode = "num_space"
                     self._buf += ch
+                    i += 1
+                elif ch in "\r\n":
+                    self._verify_and_emit(self._buf, out, followed_by_ws=True)
+                    self._buf = ""
+                    self._mode = None
+                    self._emit(ch, out)
                     i += 1
                 elif ch in ("%", "٪"):
                     self._buf += ch
@@ -144,6 +157,18 @@ class NumberGateStream:
                     self._buf = ""
                     self._mode = None
                     # Re-process current char in normal mode
+            elif self._mode == "ord_after_paren":
+                if ch in " \t\u00a0\u202f\r\n":
+                    self._emit(self._buf, out)
+                    self._buf = ""
+                    self._mode = None
+                    self._emit(ch, out)
+                    i += 1
+                else:
+                    self._verify_and_emit(self._buf, out, followed_by_ws=False)
+                    self._buf = ""
+                    self._mode = None
+                    # Re-process current char in normal mode
             elif self._mode == "num_space":
                 # Check if characters following whitespace can begin a recognized unit.
                 ws_pos = self._first_ws_index(self._buf)
@@ -152,10 +177,26 @@ class NumberGateStream:
                 if ch in " \t\u00a0\u202f" and unit_word in _UNIT_STARTS:
                     multi_prefix = unit_word + " "
                     if not any(u.startswith(multi_prefix) for u in _UNIT_STARTS):
-                        self._verify_and_emit(self._buf, out)
+                        self._verify_and_emit(self._buf, out, followed_by_ws=True)
                         self._buf = ""
                         self._mode = None
                         continue
+                if ch in "\r\n":
+                    if unit_word in _UNIT_STARTS:
+                        self._verify_and_emit(self._buf, out, followed_by_ws=True)
+                        self._buf = ""
+                        self._mode = None
+                    else:
+                        num_part = self._buf[:ws_pos]
+                        ws_and_tail = self._buf[ws_pos:]
+                        self._verify_and_emit(num_part, out, followed_by_ws=True)
+                        self._buf = ""
+                        self._mode = None
+                        for extra in ws_and_tail:
+                            self._emit(extra, out)
+                    self._emit(ch, out)
+                    i += 1
+                    continue
                 candidate = tail + ch
                 if self._could_be_unit_prefix(candidate) and len(candidate) <= _MAX_UNIT_LOOKAHEAD:
                     self._buf += ch
@@ -163,20 +204,20 @@ class NumberGateStream:
                     if candidate in _UNIT_STARTS:
                         # Some units extend further (e.g. "جنيه" -> "جنيهات" / "جنيهاً").
                         if not any(u.startswith(candidate) and u != candidate for u in _UNIT_STARTS):
-                            self._verify_and_emit(self._buf, out)
+                            self._verify_and_emit(self._buf, out, followed_by_ws=False)
                             self._buf = ""
                             self._mode = None
                 else:
                     # If the buffered word is already a complete unit (e.g. "جنيه" followed by space/punct),
                     # verify the number together with its unit to prevent unit mismatches (14% vs 14 جنيه).
                     if unit_word in _UNIT_STARTS:
-                        self._verify_and_emit(self._buf, out)
+                        self._verify_and_emit(self._buf, out, followed_by_ws=False)
                         self._buf = ""
                         self._mode = None
                     else:
                         num_part = self._buf[:ws_pos]
                         ws_and_tail = self._buf[ws_pos:]
-                        self._verify_and_emit(num_part, out)
+                        self._verify_and_emit(num_part, out, followed_by_ws=True)
                         self._buf = ""
                         self._mode = None
                         for extra in ws_and_tail:
@@ -212,8 +253,17 @@ class NumberGateStream:
         elif text.strip():
             self._at_line_start = False
 
-    def _verify_and_emit(self, raw_span: str, out: list[str]) -> None:
+    def _verify_and_emit(self, raw_span: str, out: list[str], *, followed_by_ws: bool = False) -> None:
         # Preserve trailing sentence punctuation outside numeric verification.
+        norm_raw = self.verifier.normalize_digits(raw_span)
+        # Structural line-start list marker: "1. " / "٢. " / "3) " / "4- " (< 20).
+        if (self._at_line_start
+                and followed_by_ws
+                and re.fullmatch(r"\d{1,2}[.)\-،]", norm_raw)
+                and Decimal(norm_raw[:-1]) < 20):
+            self._emit(raw_span, out)
+            return
+
         prefix_lead = ""
         body = raw_span
         if body and body[0] in _SIGN_CHARS:
@@ -233,15 +283,6 @@ class NumberGateStream:
                 or DATE_RE.fullmatch(norm_body)
                 or TIME_RE.fullmatch(norm_body)
                 or PHONE_LIKE.fullmatch(norm_body)):
-            self._emit(raw_span, out)
-            return
-
-        # Structural line-start ordinal: "1." / "2)" / "3-" (< 20).
-        if (self._at_line_start
-                and re.fullmatch(r"\d{1,2}", norm_body)
-                and suffix_punct
-                and suffix_punct[0] in (".", ")", "-")
-                and Decimal(norm_body) < 20):
             self._emit(raw_span, out)
             return
 

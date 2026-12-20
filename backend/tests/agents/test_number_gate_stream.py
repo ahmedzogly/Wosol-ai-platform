@@ -153,3 +153,43 @@ def test_redis_rate_limiter_fails_closed_when_redis_unavailable():
 
     limiter = TenantRateLimiter(rate_per_second=10, burst=5, redis_client=BrokenRedis(), fail_open=False)
     assert limiter.allow("tenant-a") is False
+
+
+def test_numbered_arabic_list_and_glued_pdf_chunks_pass_without_false_abort():
+    glued_pdf_chunks = [
+        "نسبة الضريبة14%.\nمراجعة الفواتير22,244.45 ج.م.\nسقف الاعتماد48,000 ج.م.",
+        "لائحة مالية لعام ٢٠٢٦.",
+    ]
+    streamed = [
+        "أهم الاستنتاجات:\n",
+        "1", ".", " سقف الاعتماد ", "48,000", " ج.م لعام ", "2026", ".\n",
+        "٢", ".", " مراجعة الفواتير التي تزيد على ", "٢٢٬٢٤٤٫٤٥", " ج.م.\n",
+        "3", ")", " نسبة الضريبة ", "14", "%.\n",
+        "4", "-", " اللائحة سارية لعام ", "٢٠٢٦", ".",
+    ]
+    result = _stream_through_gate(streamed, retrieved=glued_pdf_chunks)
+    assert "1. سقف الاعتماد 48,000 ج.م لعام 2026." in result
+    assert "٢. مراجعة الفواتير التي تزيد على ٢٢٬٢٤٤٫٤٥ ج.م." in result
+    assert "3) نسبة الضريبة 14%." in result
+    assert "4- اللائحة سارية لعام ٢٠٢٦." in result
+
+
+@pytest.mark.parametrize("parts,forbidden", [
+    (["1. ارتفعت الإيرادات إلى ", "987", ",", "654", " ج.م."], ("987", "654", "9")),
+    (["1. بند سليم\n", "3) الزيادة ", "123", ",", "456", " ج.م."], ("123", "456")),
+    (["4- مصروف غير مسند ", "555", " ج.م."], ("555",)),
+    (["25. بند برقم غير مسموح به."], ("25",)),
+    (["1-2 مليون ج.م."], ("1-2", "2")),
+])
+def test_hallucinated_number_inside_numbered_list_aborts_with_zero_leakage(parts, forbidden):
+    gate = NumberGateStream(retrieved_chunks=CHUNKS)
+    emitted: list[str] = []
+    with pytest.raises(StreamNumberViolation):
+        for part in parts:
+            safe = gate.push(part)
+            if safe:
+                emitted.append(safe)
+        gate.flush()
+    joined = "".join(emitted)
+    for bad in forbidden:
+        assert bad not in joined, f"leaked {bad!r} in {joined!r}"

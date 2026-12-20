@@ -14,8 +14,10 @@ backend/gateway/engine.py  ·  Agent 02
 from __future__ import annotations
 
 import os
+import threading
 import time
 import uuid
+from datetime import datetime, timezone
 from dataclasses import dataclass, field
 from typing import Any, Callable, Protocol
 
@@ -244,6 +246,8 @@ class SovereignModelGateway:
         resolver: Callable[..., Any] | None = None,
         cost_model: "CostModel | None" = None,
         repo: Any | None = None,
+        budget_repository: Any | None = None,
+        budget_lock_wait_sink: Callable[[float], None] | None = None,
         egress_mode: str | None = None,
     ) -> None:
         self._kek = kek
@@ -262,8 +266,15 @@ class SovereignModelGateway:
         self.budget_cap_egp: dict[str, float] = {}
         self.tenant_max_tiers: dict[str, Tier] = {}
         self._seq = 0
-        import threading
-        self._budget_lock = threading.RLock()
+        self._memory_budget_locks: dict[str, threading.Lock] = {}
+        self._memory_budget_locks_guard = threading.Lock()
+        self._memory_reservations: dict[str, dict[str, Any]] = {}
+        self._memory_budget_warnings: set[tuple[str, str]] = set()
+        self._budget_lock_wait_sink = budget_lock_wait_sink
+        self._budget_repo = budget_repository
+        if self._budget_repo is None and self._repo is not None:
+            from db.repositories import BudgetRepo
+            self._budget_repo = BudgetRepo(self._repo.f)
         if self._repo is not None:
             self._load_from_repo()
 
@@ -785,26 +796,161 @@ class SovereignModelGateway:
             self._repo.set_tenant_budget(tenant_id, cap_egp)
 
     def budget_status(self, tenant_id: str) -> dict[str, Any]:
-        spent = self.spent_egp.get(tenant_id, 0.0)
-        cap = self.budget_cap_egp.get(tenant_id, 0.0)
-        return {
-            "spent_egp": round(spent, 6),
-            "cap_egp": cap,
-            "remaining_egp": None if cap <= 0 else round(max(cap - spent, 0.0), 6),
-            "is_blocked": is_budget_exceeded(spent, cap),
-        }
+        if self._budget_repo is not None:
+            month_key = datetime.now(timezone.utc).strftime("%Y-%m")
+            status = self._budget_repo.status(tenant_id, month_key)
+            if status.pop("warning_event", False):
+                self._audit({"action": "budget.warning", "tenant_id": tenant_id,
+                             "cost_egp": 0.0, "threshold_pct": 80,
+                             "month_key": month_key})
+            return status
+
+        lock = self._memory_budget_lock(tenant_id)
+        with lock:
+            now = time.time()
+            for reservation in self._memory_reservations.values():
+                if reservation["tenant_id"] == tenant_id and reservation["expires_at"] <= now:
+                    reservation["status"] = "expired"
+            spent = self.spent_egp.get(tenant_id, 0.0)
+            cap = self.budget_cap_egp.get(tenant_id, 0.0)
+            reserved = sum(r["reserved_egp"] for r in self._memory_reservations.values()
+                           if r["tenant_id"] == tenant_id and r["status"] == "reserved")
+            return {
+                "spent_egp": round(spent, 6), "reserved_egp": round(reserved, 6),
+                "cap_egp": cap,
+                "remaining_egp": None if cap <= 0 else round(max(cap - spent - reserved, 0.0), 6),
+                "is_blocked": is_budget_exceeded(spent + reserved, cap),
+                "warning": cap > 0 and spent / cap >= 0.8,
+                "utilization_pct": None if cap <= 0 else round(spent / cap * 100, 2),
+            }
+
+    def _memory_budget_lock(self, tenant_id: str) -> threading.Lock:
+        with self._memory_budget_locks_guard:
+            return self._memory_budget_locks.setdefault(tenant_id, threading.Lock())
+
+    def _reserve_budget(self, *, tenant_id: str | None, estimated_cost_egp: float,
+                        provider: Provider, route: Route, requested: Tier) -> dict[str, str] | None:
+        month_key = datetime.now(timezone.utc).strftime("%Y-%m")
+        if self._budget_repo is not None:
+            if tenant_id is None:
+                raise PolicyViolation(
+                    "تعذّر التحقق من سقف الميزانية دون هوية مستأجر.",
+                    requested_tier=requested, code="TENANT_NOT_FOUND")
+            outcome = self._budget_repo.reserve(tenant_id, month_key, estimated_cost_egp)
+            if self._budget_lock_wait_sink is not None:
+                self._budget_lock_wait_sink(float(outcome["lock_wait_ms"]))
+            if outcome["warning_event"]:
+                self._audit({"action": "budget.warning", "tenant_id": tenant_id,
+                             "cost_egp": 0.0, "threshold_pct": 80,
+                             "month_key": month_key})
+            if outcome["blocked"]:
+                self._audit({"action": "budget.blocked", "tenant_id": tenant_id,
+                             "provider_id": provider.id, "model_name": route.model_name,
+                             "sovereignty_tier": requested.label, "cost_egp": 0.0,
+                             "projected_cost_egp": estimated_cost_egp})
+                raise PolicyViolation(
+                    "تجاوزت تكلفة هذا الطلب سقف الميزانية الشهرية؛ رُفض قبل الاتصال بالمزوّد.",
+                    requested_tier=requested, code="BUDGET_EXCEEDED")
+            if outcome["reservation_id"] is None:
+                raise RuntimeError("budget reservation was not created")
+            return {"reservation_id": outcome["reservation_id"], "month_key": month_key}
+
+        key = tenant_id or ""
+        lock = self._memory_budget_lock(key)
+        with lock:
+            now = time.time()
+            for item in self._memory_reservations.values():
+                if (item["tenant_id"] == key and item["status"] == "reserved"
+                        and item["expires_at"] <= now):
+                    item["status"] = "expired"
+            active = sum(r["reserved_egp"] for r in self._memory_reservations.values()
+                         if r["tenant_id"] == key and r["status"] == "reserved"
+                         and r["expires_at"] > now)
+            cap = self.budget_cap_egp.get(key, 0.0)
+            spent = self.spent_egp.get(key, 0.0)
+            reservation_id = None
+            if is_budget_exceeded(spent + active, cap, estimated_cost_egp):
+                blocked = True
+            else:
+                blocked = False
+                reservation_id = str(uuid.uuid4())
+                self._memory_reservations[reservation_id] = {
+                    "tenant_id": key, "month_key": month_key,
+                    "reserved_egp": estimated_cost_egp,
+                    "expires_at": now + 300, "status": "reserved",
+                }
+        if blocked:
+            self._audit({"action": "budget.blocked", "tenant_id": tenant_id,
+                         "provider_id": provider.id, "model_name": route.model_name,
+                         "sovereignty_tier": requested.label, "cost_egp": 0.0,
+                         "projected_cost_egp": estimated_cost_egp})
+            raise PolicyViolation(
+                "تجاوزت تكلفة هذا الطلب سقف الميزانية الشهرية؛ رُفض قبل الاتصال بالمزوّد.",
+                requested_tier=requested, code="BUDGET_EXCEEDED")
+        if reservation_id is None:
+            raise RuntimeError("in-memory budget reservation was not created")
+        return {"reservation_id": reservation_id, "month_key": month_key}
+
+    def _settle_budget(self, reservation: dict[str, str] | None, tenant_id: str | None,
+                       actual_cost_egp: float) -> None:
+        if reservation is None:
+            self.spent_egp[tenant_id or ""] = self.spent_egp.get(tenant_id or "", 0.0) + actual_cost_egp
+            return
+        reservation_id, month_key = reservation["reservation_id"], reservation["month_key"]
+        if self._budget_repo is not None:
+            result = self._budget_repo.settle(reservation_id, tenant_id or "", month_key,
+                                              actual_cost_egp)
+            self.spent_egp[tenant_id or ""] = result["spent_egp"]
+            if result["warning_event"]:
+                self._audit({"action": "budget.warning", "tenant_id": tenant_id,
+                             "cost_egp": 0.0, "threshold_pct": 80,
+                             "month_key": month_key})
+            return
+        key = tenant_id or ""
+        with self._memory_budget_lock(key):
+            item = self._memory_reservations.get(reservation_id)
+            if item is None or item["status"] == "settled":
+                return
+            item["status"] = "settled"
+            item["actual_egp"] = actual_cost_egp
+            item["settled_at"] = time.time()
+            self.spent_egp[key] = self.spent_egp.get(key, 0.0) + actual_cost_egp
+            cap = self.budget_cap_egp.get(key, 0.0)
+            warning_key = (key, month_key)
+            warn = cap > 0 and self.spent_egp[key] / cap >= 0.8
+            if warn and warning_key not in self._memory_budget_warnings:
+                self._memory_budget_warnings.add(warning_key)
+                emit_warning = True
+            else:
+                emit_warning = False
+        if emit_warning:
+            self._audit({"action": "budget.warning", "tenant_id": tenant_id,
+                         "cost_egp": 0.0, "threshold_pct": 80,
+                         "month_key": month_key})
+
+    def _release_budget(self, reservation: dict[str, str] | None,
+                        tenant_id: str | None) -> None:
+        if reservation is None:
+            return
+        reservation_id, month_key = reservation["reservation_id"], reservation["month_key"]
+        if self._budget_repo is not None:
+            self._budget_repo.release(reservation_id, tenant_id or "", month_key)
+            return
+        with self._memory_budget_lock(tenant_id or ""):
+            item = self._memory_reservations.get(reservation_id)
+            if item and item["status"] == "reserved":
+                item["status"] = "released" if item["expires_at"] > time.time() else "expired"
 
     # --------------------- تضمين (WP-2) -------------------------------
     def embed(self, *, model: str, inputs: list[str],
               requested_tier: Tier | str | None = None,
               tenant_id: str | None = None) -> list[list[float]]:
-        with self._budget_lock:
-            return self._embed_locked(model=model, inputs=inputs,
-                                      requested_tier=requested_tier, tenant_id=tenant_id)
+        return self._embed(model=model, inputs=inputs,
+                           requested_tier=requested_tier, tenant_id=tenant_id)
 
-    def _embed_locked(self, *, model: str, inputs: list[str],
-                      requested_tier: Tier | str | None,
-                      tenant_id: str | None) -> list[list[float]]:
+    def _embed(self, *, model: str, inputs: list[str],
+               requested_tier: Tier | str | None,
+               tenant_id: str | None) -> list[list[float]]:
         """تضمين فعلي عبر البوابة، والسيادة الافتراضية مشتقة من EGRESS_MODE."""
         requested = (Tier.parse(requested_tier) if requested_tier is not None
                      else self._EGRESS_MAX_TIER[self.egress_mode])
@@ -813,38 +959,42 @@ class SovereignModelGateway:
         estimate_tokens = sum(len(text.encode("utf-8")) + 4 for text in inputs)
         projected_cost = estimate_cost_egp(estimate_tokens, 0,
                                            route.cost_in_per_1k, route.cost_out_per_1k)
-        status = self.budget_status(tenant_id or "")
-        if is_budget_exceeded(status["spent_egp"], status["cap_egp"], projected_cost):
-            self._audit({"action": "budget.blocked", "tenant_id": tenant_id,
-                         "provider_id": provider.id, "model_name": route.model_name,
-                         "sovereignty_tier": requested.label, "cost_egp": 0.0,
-                         "projected_cost_egp": projected_cost})
-            raise PolicyViolation("monthly budget cap would be reached by this embedding request",
-                                  requested_tier=requested, code="BUDGET_EXCEEDED")
         if provider.sealed is None:
             raise PolicyViolation("provider has no sealed API key", requested_tier=requested,
                                   code="NO_ELIGIBLE_PROVIDER")
         key = open_sealed(provider.sealed, self._kek, provider_slug=provider.slug,
                           tenant_id=provider.tenant_id)
+        reservation = None
         try:
+            reservation = self._reserve_budget(
+                tenant_id=tenant_id, estimated_cost_egp=projected_cost,
+                provider=provider, route=route, requested=requested)
             result = self._transport.embed(self._provider_endpoint(provider, "/embeddings"),
                                            key, route.model_name, inputs)
-        except (httpx.HTTPError, OSError, ValueError) as exc:
-            self._audit({"action": f"embed.provider_failed:{provider_failure_code(exc)}",
-                         "tenant_id": tenant_id, "provider_id": provider.id,
-                         "model_name": route.model_name,
-                         "sovereignty_tier": provider.tier.label, "cost_egp": 0.0})
+        except Exception as exc:  # noqa: BLE001 - release even on unexpected transport failures
+            self._release_budget(reservation, tenant_id)
+            if not isinstance(exc, PolicyViolation):
+                self._audit({"action": f"embed.provider_failed:{provider_failure_code(exc)}",
+                             "tenant_id": tenant_id, "provider_id": provider.id,
+                             "model_name": route.model_name,
+                             "sovereignty_tier": provider.tier.label, "cost_egp": 0.0})
             raise
         finally:
             del key
-        vectors = result.get("vectors") or []
-        if len(vectors) != len(inputs) or any(not isinstance(v, list) for v in vectors):
-            raise ValueError("provider returned malformed embedding vectors")
-        if result.get("model") and result["model"] != route.model_name:
-            raise ValueError(f"provider returned model {result['model']!r}, expected {route.model_name!r}")
-        cost = estimate_cost_egp(result["tokens"], 0,
-                                  route.cost_in_per_1k, route.cost_out_per_1k)
-        self.spent_egp[tenant_id or ""] = self.spent_egp.get(tenant_id or "", 0.0) + cost
+        try:
+            vectors = result.get("vectors") or []
+            if len(vectors) != len(inputs) or any(not isinstance(v, list) for v in vectors):
+                raise ValueError("provider returned malformed embedding vectors")
+            if result.get("model") and result["model"] != route.model_name:
+                raise ValueError(
+                    f"provider returned model {result['model']!r}, expected {route.model_name!r}")
+            cost = estimate_cost_egp(result["tokens"], 0,
+                                      route.cost_in_per_1k, route.cost_out_per_1k)
+        except Exception:
+            # The provider may have billed a malformed response; settle conservatively.
+            self._settle_budget(reservation, tenant_id, projected_cost)
+            raise
+        self._settle_budget(reservation, tenant_id, cost)
         self._audit({"action": "embed.completion", "tenant_id": tenant_id,
                      "provider_id": provider.id, "model_name": route.model_name,
                      "sovereignty_tier": provider.tier.label, "cost_egp": cost,
@@ -891,12 +1041,11 @@ class SovereignModelGateway:
         temperature: float = 0.1,
     ) -> dict[str, Any]:
         """نداء محادثة حقيقي يُعيد النص + التكلفة الفعلية + usage (WP-3/WP-5)."""
-        with self._budget_lock:
-            return self._complete_text_locked(
-                task_profile=task_profile, messages=messages, requested_tier=requested_tier,
-                tenant_id=tenant_id, max_tokens=max_tokens, temperature=temperature)
+        return self._complete_text(
+            task_profile=task_profile, messages=messages, requested_tier=requested_tier,
+            tenant_id=tenant_id, max_tokens=max_tokens, temperature=temperature)
 
-    def _complete_text_locked(
+    def _complete_text(
         self, *, task_profile: str, messages: list[dict[str, str]],
         requested_tier: Tier | str, tenant_id: str | None, max_tokens: int, temperature: float,
     ) -> dict[str, Any]:
@@ -909,20 +1058,12 @@ class SovereignModelGateway:
                          "task_profile": task_profile})
             raise
 
-        status = self.budget_status(tenant_id or "")
         estimated_input_tokens = sum(
             len(m.get("content", "").encode("utf-8")) + 4 for m in messages)
         projected_cost = self.cost_model.chat_cost(
             estimated_input_tokens, max_tokens,
             cost_in_per_1k=route.cost_in_per_1k,
             cost_out_per_1k=route.cost_out_per_1k)
-        if is_budget_exceeded(status["spent_egp"], status["cap_egp"], projected_cost):
-            self._audit({"action": "budget.blocked", "tenant_id": tenant_id,
-                         "provider_id": provider.id, "model_name": route.model_name,
-                         "sovereignty_tier": requested.label, "cost_egp": 0.0,
-                         "projected_cost_egp": projected_cost})
-            raise PolicyViolation("monthly budget cap would be reached by this request",
-                                  requested_tier=requested, code="BUDGET_EXCEEDED")
 
         if provider.sealed is None:
             raise PolicyViolation("provider has no sealed API key", requested_tier=requested,
@@ -935,19 +1076,26 @@ class SovereignModelGateway:
         if "reasoning_effort" in provider.extra_body:
             payload["reasoning_effort"] = provider.extra_body["reasoning_effort"].get(
                 task_profile, provider.extra_body["reasoning_effort"].get("default", "medium"))
+        reservation = None
         try:
+            reservation = self._reserve_budget(
+                tenant_id=tenant_id, estimated_cost_egp=projected_cost,
+                provider=provider, route=route, requested=requested)
             result = self._transport.chat(self._provider_endpoint(provider, "/chat/completions"),
                                           key, payload)
-        except (httpx.HTTPError, OSError, ValueError) as exc:
-            self._audit({"action": f"chat.provider_failed:{provider_failure_code(exc)}",
-                         "tenant_id": tenant_id, "provider_id": provider.id,
-                         "model_name": route.model_name,
-                         "sovereignty_tier": provider.tier.label, "cost_egp": 0.0})
+        except Exception as exc:  # noqa: BLE001 - release even on unexpected transport failures
+            self._release_budget(reservation, tenant_id)
+            if not isinstance(exc, PolicyViolation):
+                self._audit({"action": f"chat.provider_failed:{provider_failure_code(exc)}",
+                             "tenant_id": tenant_id, "provider_id": provider.id,
+                             "model_name": route.model_name,
+                             "sovereignty_tier": provider.tier.label, "cost_egp": 0.0})
             raise
         finally:
             del key
 
         if result.get("model") != route.model_name:
+            self._settle_budget(reservation, tenant_id, projected_cost)
             error = f"provider returned model {result.get('model')!r}, expected {route.model_name!r}"
             self._audit({"action": "chat.provider_failed", "tenant_id": tenant_id,
                          "provider_id": provider.id, "model_name": route.model_name,
@@ -955,6 +1103,7 @@ class SovereignModelGateway:
                          "error": error})
             raise ValueError(error)
         if not str(result.get("text") or "").strip():
+            self._settle_budget(reservation, tenant_id, projected_cost)
             error = "provider returned an empty completion"
             self._audit({"action": "chat.provider_failed", "tenant_id": tenant_id,
                          "provider_id": provider.id, "model_name": route.model_name,
@@ -962,11 +1111,16 @@ class SovereignModelGateway:
                          "error": error})
             raise ValueError(error)
 
-        cost = self.cost_model.chat_cost(
-            result["tokens_in"], result["tokens_out"],
-            cost_in_per_1k=route.cost_in_per_1k,
-            cost_out_per_1k=route.cost_out_per_1k)
-        self.spent_egp[tenant_id or ""] = self.spent_egp.get(tenant_id or "", 0.0) + cost
+        try:
+            cost = self.cost_model.chat_cost(
+                result["tokens_in"], result["tokens_out"],
+                cost_in_per_1k=route.cost_in_per_1k,
+                cost_out_per_1k=route.cost_out_per_1k)
+        except Exception:
+            # A malformed HTTP response may already be billable; settle the estimate.
+            self._settle_budget(reservation, tenant_id, projected_cost)
+            raise
+        self._settle_budget(reservation, tenant_id, cost)
         self._audit({"action": "chat.completion", "tenant_id": tenant_id,
                      "provider_id": provider.id, "model_name": route.model_name,
                      "sovereignty_tier": provider.tier.label, "cost_egp": cost,

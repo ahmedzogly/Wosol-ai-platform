@@ -15,7 +15,8 @@ if not (ROOT / "infra" / "migrations").is_dir():
 BACKEND = ROOT / "backend" if (ROOT / "backend").is_dir() else ROOT
 sys.path.insert(0, str(BACKEND))
 
-DSN = os.getenv("DATABASE_DSN") or os.getenv("DB_DSN")
+WP4_TEST_DSN = os.getenv("WP4_TEST_DATABASE_DSN")
+DSN = WP4_TEST_DSN or os.getenv("DATABASE_DSN") or os.getenv("DB_DSN")
 requires_pg = pytest.mark.integration
 
 
@@ -24,11 +25,17 @@ def dsn() -> str:
     if not DSN:
         raise RuntimeError("غير منفّذ — السبب الدقيق: DATABASE_DSN/DB_DSN غير مضبوط لقاعدة Docker sovereign_test")
     parsed = urlsplit(DSN)
-    if (parsed.scheme not in {"postgres", "postgresql"}
-            or parsed.path.lstrip("/") != "sovereign_test"
-            or parsed.hostname != "postgres" or parsed.port not in (None, 5432)):
+    common = (parsed.scheme in {"postgres", "postgresql"}
+              and parsed.path.lstrip("/") == "sovereign_test")
+    service_dsn = parsed.hostname == "postgres" and parsed.port in (None, 5432)
+    isolated_loopback_dsn = (
+        WP4_TEST_DSN is not None and parsed.hostname == "127.0.0.1"
+        and parsed.port == 55432
+    )
+    if not common or not (service_dsn or isolated_loopback_dsn):
         raise RuntimeError(
-            "رفض الاختبار: يلزم PostgreSQL Docker service postgres وقاعدة sovereign_test")
+            "رفض الاختبار: يلزم postgres/sovereign_test أو WP4_TEST_DATABASE_DSN "
+            "على 127.0.0.1:55432 للحاوية المعزولة")
     return DSN
 
 
@@ -45,12 +52,22 @@ def fresh_database(dsn):
             raise RuntimeError("رفض الاختبار: الاتصال لم يصل إلى قاعدة sovereign_test")
         if server["version"] < 160000 or server["version"] >= 170000:
             raise RuntimeError(f"يتطلب الاختبار PostgreSQL 16؛ الإصدار الفعلي={server['version']}")
+        cur.execute("SELECT to_regclass('public.audit_log') AS audit_log")
+        if cur.fetchone()["audit_log"] is None:
+            parsed = urlsplit(dsn)
+            if not (WP4_TEST_DSN is not None and parsed.hostname == "127.0.0.1"
+                    and parsed.port == 55432):
+                raise RuntimeError(
+                    "مخطط sovereign_test غير مهيأ؛ أرفض إنشاء مخطط على أي قاعدة غير حاوية WP-4")
+            cur.execute("CREATE EXTENSION IF NOT EXISTS vector")
+            contract = (ROOT / "contracts" / "db_schema.sql").read_text(encoding="utf-8")
+            contract_sql = "\n".join(
+                line for line in contract.splitlines() if not line.lstrip().startswith("\\"))
+            cur.execute(contract_sql, prepare=False)
+
         cur.execute("SELECT extversion FROM pg_extension WHERE extname = 'vector'")
         if cur.fetchone() is None:
             raise RuntimeError("قاعدة sovereign_test لا تحتوي امتداد pgvector")
-        cur.execute("SELECT to_regclass('public.audit_log') AS audit_log")
-        if cur.fetchone()["audit_log"] is None:
-            raise RuntimeError("مخطط sovereign_test غير مهيأ؛ أعد إنشاءه عبر Docker init scripts")
 
         for migration in sorted((ROOT / "infra" / "migrations").glob("*.sql")):
             cur.execute(migration.read_text(encoding="utf-8"), prepare=False)

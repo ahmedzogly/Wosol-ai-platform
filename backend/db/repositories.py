@@ -9,7 +9,11 @@ from __future__ import annotations
 
 import hashlib
 import json
+import time
+import uuid
 from dataclasses import dataclass
+from datetime import datetime, timezone
+from decimal import Decimal
 from typing import Any, Sequence
 
 from .connection import ConnectionFactory
@@ -181,6 +185,176 @@ class ProviderRepo:
                            WHERE tenant_id = %s AND created_at >= date_trunc('month', now())""",
                         (tenant_id,))
             return float(cur.fetchone()["s"])
+
+
+class BudgetRepo:
+    """PostgreSQL-backed monthly budget reservations with short row locks."""
+
+    def __init__(self, factory) -> None:
+        self.f = factory
+
+    @staticmethod
+    def month_key() -> str:
+        return datetime.now(timezone.utc).strftime("%Y-%m")
+
+    @staticmethod
+    def _ensure_counter(cur, tenant_id: str, month_key: str) -> None:
+        cur.execute("""
+            INSERT INTO tenant_monthly_budgets (tenant_id, month_key, spent_egp)
+            SELECT t.id, %s,
+                   COALESCE((SELECT SUM(a.cost_egp) FROM audit_log a
+                             WHERE a.tenant_id = t.id
+                               AND a.created_at >= ((%s || '-01')::timestamp AT TIME ZONE 'UTC')
+                               AND a.created_at < (((%s || '-01')::timestamp AT TIME ZONE 'UTC') + INTERVAL '1 month')), 0)
+            FROM tenants t WHERE t.id = %s
+            ON CONFLICT (tenant_id, month_key) DO NOTHING
+        """, (month_key, month_key, month_key, tenant_id))
+
+    @staticmethod
+    def _lock_counter(cur, tenant_id: str, month_key: str) -> tuple[Any, Decimal, float]:
+        lock_started = time.perf_counter()
+        cur.execute("""
+            SELECT spent_egp, warning_emitted
+              FROM tenant_monthly_budgets
+             WHERE tenant_id = %s AND month_key = %s
+             FOR UPDATE
+        """, (tenant_id, month_key))
+        counter = cur.fetchone()
+        if counter is None:
+            BudgetRepo._ensure_counter(cur, tenant_id, month_key)
+            cur.execute("""
+                SELECT spent_egp, warning_emitted
+                  FROM tenant_monthly_budgets
+                 WHERE tenant_id = %s AND month_key = %s
+                 FOR UPDATE
+            """, (tenant_id, month_key))
+            counter = cur.fetchone()
+        lock_wait_ms = (time.perf_counter() - lock_started) * 1000
+        cur.execute("SELECT monthly_budget_egp FROM tenants WHERE id = %s", (tenant_id,))
+        tenant = cur.fetchone()
+        if tenant is None:
+            raise ValueError(f"budget tenant does not exist: {tenant_id}")
+        if counter is None:
+            raise RuntimeError("monthly budget counter was not created")
+        return counter, Decimal(str(tenant["monthly_budget_egp"] or 0)), lock_wait_ms
+
+    @staticmethod
+    def _claim_warning(cur, tenant_id: str, month_key: str, spent: Decimal,
+                       cap: Decimal, warning_emitted: bool) -> bool:
+        if cap <= 0 or warning_emitted or spent < cap * Decimal("0.8"):
+            return False
+        cur.execute("""
+            UPDATE tenant_monthly_budgets
+               SET warning_emitted = TRUE, updated_at = now()
+             WHERE tenant_id = %s AND month_key = %s AND warning_emitted = FALSE
+        """, (tenant_id, month_key))
+        return cur.rowcount == 1
+
+    def reserve(self, tenant_id: str, month_key: str, estimated_cost_egp: float) -> dict[str, Any]:
+        amount = Decimal(str(max(0.0, estimated_cost_egp)))
+        with self.f.transaction() as conn, conn.cursor() as cur:
+            counter, cap, lock_wait_ms = self._lock_counter(cur, tenant_id, month_key)
+
+            cur.execute("""
+                UPDATE budget_reservations SET status = 'expired'
+                 WHERE tenant_id = %s AND month_key = %s
+                   AND status = 'reserved' AND expires_at <= now()
+            """, (tenant_id, month_key))
+            cur.execute("""
+                SELECT COALESCE(SUM(reserved_egp), 0) AS reserved
+                  FROM budget_reservations
+                 WHERE tenant_id = %s AND month_key = %s
+                   AND status = 'reserved' AND expires_at > now()
+            """, (tenant_id, month_key))
+            active_reserved = Decimal(str(cur.fetchone()["reserved"] or 0))
+            spent = Decimal(str(counter["spent_egp"] or 0))
+            warning_event = self._claim_warning(
+                cur, tenant_id, month_key, spent, cap, bool(counter["warning_emitted"]))
+            blocked = cap > 0 and spent + active_reserved + amount >= cap
+            reservation_id = None
+            if not blocked:
+                cur.execute("""
+                    INSERT INTO budget_reservations
+                        (tenant_id, month_key, reserved_egp, status)
+                    VALUES (%s, %s, %s, 'reserved')
+                    RETURNING id
+                """, (tenant_id, month_key, amount))
+                reservation_id = str(cur.fetchone()["id"])
+            return {"reservation_id": reservation_id, "blocked": blocked,
+                    "warning_event": warning_event, "lock_wait_ms": lock_wait_ms}
+
+    def settle(self, reservation_id: str, tenant_id: str, month_key: str,
+               actual_cost_egp: float) -> dict[str, Any]:
+        actual = Decimal(str(max(0.0, actual_cost_egp)))
+        with self.f.transaction() as conn, conn.cursor() as cur:
+            counter, cap, _lock_wait_ms = self._lock_counter(cur, tenant_id, month_key)
+            cur.execute("""
+                SELECT status, actual_egp FROM budget_reservations
+                 WHERE id = %s AND tenant_id = %s AND month_key = %s
+                 FOR UPDATE
+            """, (reservation_id, tenant_id, month_key))
+            reservation = cur.fetchone()
+            if reservation is None:
+                raise ValueError("budget reservation or monthly counter does not exist")
+            if reservation["status"] == "settled":
+                return {"spent_egp": float(counter["spent_egp"]), "cap_egp": float(cap),
+                        "warning_event": False, "already_settled": True}
+            if reservation["status"] == "released":
+                raise ValueError("cannot settle a released budget reservation")
+
+            cur.execute("""
+                UPDATE tenant_monthly_budgets
+                   SET spent_egp = spent_egp + %s, updated_at = now()
+                 WHERE tenant_id = %s AND month_key = %s
+                 RETURNING spent_egp
+            """, (actual, tenant_id, month_key))
+            spent = Decimal(str(cur.fetchone()["spent_egp"]))
+            cur.execute("""
+                UPDATE budget_reservations
+                   SET status = 'settled', actual_egp = %s, settled_at = now()
+                 WHERE id = %s
+            """, (actual, reservation_id))
+            warning_event = self._claim_warning(
+                cur, tenant_id, month_key, spent, cap, bool(counter["warning_emitted"]))
+            return {"spent_egp": float(spent), "cap_egp": float(cap),
+                    "warning_event": warning_event, "already_settled": False}
+
+    def release(self, reservation_id: str, tenant_id: str, month_key: str) -> bool:
+        with self.f.transaction() as conn, conn.cursor() as cur:
+            self._lock_counter(cur, tenant_id, month_key)
+            cur.execute("""
+                UPDATE budget_reservations
+                   SET status = CASE WHEN expires_at <= now() THEN 'expired' ELSE 'released' END
+                 WHERE id = %s AND tenant_id = %s AND month_key = %s AND status = 'reserved'
+            """, (reservation_id, tenant_id, month_key))
+            return cur.rowcount == 1
+
+    def status(self, tenant_id: str, month_key: str) -> dict[str, Any]:
+        with self.f.transaction() as conn, conn.cursor() as cur:
+            counter, cap, _lock_wait_ms = self._lock_counter(cur, tenant_id, month_key)
+            cur.execute("""
+                UPDATE budget_reservations SET status = 'expired'
+                 WHERE tenant_id = %s AND month_key = %s
+                   AND status = 'reserved' AND expires_at <= now()
+            """, (tenant_id, month_key))
+            cur.execute("""
+                SELECT COALESCE(SUM(reserved_egp), 0) AS reserved
+                  FROM budget_reservations
+                 WHERE tenant_id = %s AND month_key = %s
+                   AND status = 'reserved' AND expires_at > now()
+            """, (tenant_id, month_key))
+            spent = Decimal(str(counter["spent_egp"] or 0))
+            reserved = Decimal(str(cur.fetchone()["reserved"] or 0))
+            warning_event = self._claim_warning(
+                cur, tenant_id, month_key, spent, cap, bool(counter["warning_emitted"]))
+            blocked = cap > 0 and spent + reserved >= cap
+            return {"spent_egp": float(spent), "reserved_egp": float(reserved),
+                    "cap_egp": float(cap),
+                    "remaining_egp": None if cap <= 0 else float(max(cap - spent - reserved, 0)),
+                    "is_blocked": blocked,
+                    "warning": cap > 0 and spent >= cap * Decimal("0.8"),
+                    "utilization_pct": None if cap <= 0 else round(float(spent / cap * 100), 2),
+                    "warning_event": warning_event}
 
 
 # ===========================================================================

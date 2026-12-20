@@ -52,10 +52,12 @@ class _FakeRedisServer:
         expected_user: str | None = None,
         expected_password: str | None = None,
         disconnect_after_first_subscribe: bool = False,
+        delayed_message: tuple[float, str] | None = None,
     ) -> None:
         self.expected_user = expected_user
         self.expected_password = expected_password
         self.disconnect_after_first_subscribe = disconnect_after_first_subscribe
+        self.delayed_message = delayed_message
         self.commands_log: list[list[str]] = []
         self.subscribe_count = 0
         self._lock = threading.Lock()
@@ -135,6 +137,16 @@ class _FakeRedisServer:
                     if num == 1 and self.disconnect_after_first_subscribe:
                         conn.sendall(_encode_message(ch, "msg-before-drop"))
                         # Force abrupt server-side drop to verify automatic reconnect & resubscribe.
+                        return
+                    if self.delayed_message is not None:
+                        delay_s, delayed_payload = self.delayed_message
+                        end_at = time.monotonic() + delay_s
+                        while not self._stop.is_set() and time.monotonic() < end_at:
+                            time.sleep(0.05)
+                        if not self._stop.is_set():
+                            conn.sendall(_encode_message(ch, delayed_payload))
+                        while not self._stop.is_set():
+                            time.sleep(0.05)
                         return
                     conn.sendall(_encode_message(ch, f"msg-after-reconnect-{num}"))
                     while not self._stop.is_set():
@@ -221,6 +233,37 @@ def test_redis_pubsub_auto_resubscribes_and_reauthenticates_after_disconnect(cap
         assert len(auth_cmds) >= 2
         assert len(select_cmds) >= 2
         assert "pubsub-secret-value" not in caplog.text
+    finally:
+        stop_event.set()
+        thread.join(timeout=2.5)
+        client.close()
+        srv.stop()
+
+
+def test_redis_pubsub_idle_over_2_2s_has_zero_oserror_and_zero_reconnect(caplog):
+    srv = _FakeRedisServer(delayed_message=(2.3, "msg-after-idle"))
+    srv.start()
+    client = RedisClient(f"redis://127.0.0.1:{srv.port}/0", timeout=1.0)
+    received: list[str] = []
+    stop_event = threading.Event()
+    ready_event = threading.Event()
+    caplog.set_level(logging.WARNING)
+    thread = threading.Thread(
+        target=client.subscribe_loop,
+        args=("wosol:state:invalidate", received.append, stop_event),
+        kwargs={"ready_event": ready_event, "retry_delay": 0.05},
+        daemon=True,
+    )
+    try:
+        thread.start()
+        assert ready_event.wait(timeout=2.0)
+        deadline = time.monotonic() + 5.0
+        while not received and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert received == ["msg-after-idle"]
+        assert srv.subscribe_count == 1
+        assert "OSError" not in caplog.text
+        assert "Redis Pub/Sub subscriber error" not in caplog.text
     finally:
         stop_event.set()
         thread.join(timeout=2.5)

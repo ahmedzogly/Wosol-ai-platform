@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+import select
 import socket
 import threading
 from typing import Any, Callable
@@ -12,6 +13,48 @@ logger = logging.getLogger(__name__)
 
 class RedisProtocolError(RuntimeError):
     """Raised when Redis returns an error reply or malformed RESP2 frame."""
+
+
+class _StopRequested(Exception):
+    """Internal control-flow signal when Pub/Sub stop_event is set."""
+
+
+class _SelectSocketReader:
+    """RESP2 reader backed by select.select() + recv(), avoiding BufferedReader timeout poisoning."""
+
+    def __init__(self, sock: socket.socket, stop_event: threading.Event, poll_timeout: float = 0.5) -> None:
+        self._sock = sock
+        self._stop_event = stop_event
+        self._poll_timeout = poll_timeout
+        self._buf = bytearray()
+
+    def _fill(self) -> None:
+        while not self._stop_event.is_set():
+            readable, _, _ = select.select([self._sock], [], [], self._poll_timeout)
+            if not readable:
+                continue
+            chunk = self._sock.recv(4096)
+            if not chunk:
+                raise ConnectionError("Redis connection closed unexpectedly")
+            self._buf.extend(chunk)
+            return
+        raise _StopRequested()
+
+    def readline(self) -> bytes:
+        while True:
+            idx = self._buf.find(b"\n")
+            if idx != -1:
+                line = bytes(self._buf[: idx + 1])
+                del self._buf[: idx + 1]
+                return line
+            self._fill()
+
+    def read(self, n: int) -> bytes:
+        while len(self._buf) < n:
+            self._fill()
+        data = bytes(self._buf[:n])
+        del self._buf[:n]
+        return data
 
 
 def _encode_command(*parts: Any) -> bytes:
@@ -173,20 +216,26 @@ class RedisClient:
             sock_file = None
             try:
                 sock, sock_file = self._connect(timeout=1.0)
+                try:
+                    sock_file.close()
+                except OSError:
+                    pass
+                sock_file = None
+                sock.settimeout(None)
+                reader = _SelectSocketReader(sock, stop_event, poll_timeout=0.5)
                 sock.sendall(_encode_command("SUBSCRIBE", channel))
-                confirm = _read_reply(sock_file)
+                confirm = _read_reply(reader)
                 if not isinstance(confirm, list) or not confirm or confirm[0] != "subscribe":
                     raise RedisProtocolError(f"unexpected subscribe reply: {confirm!r}")
                 if ready_event is not None:
                     ready_event.set()
                 while not stop_event.is_set():
-                    try:
-                        frame = _read_reply(sock_file)
-                    except socket.timeout:
-                        continue
+                    frame = _read_reply(reader)
                     if (isinstance(frame, list) and len(frame) >= 3
                             and frame[0] == "message" and frame[1] == channel):
                         on_message(str(frame[2]))
+            except _StopRequested:
+                break
             except Exception as exc:  # noqa: BLE001
                 if not stop_event.is_set():
                     logger.warning("Redis Pub/Sub subscriber error on %s: %s", channel, type(exc).__name__)

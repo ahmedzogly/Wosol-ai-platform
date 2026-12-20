@@ -115,9 +115,9 @@ document.querySelectorAll<HTMLButtonElement>(".tabs button").forEach((button) =>
 });
 
 /* التنقل الجانبي: المحادثة / المستندات */
-document.querySelectorAll<HTMLButtonElement>(".sidenav button").forEach((button) => {
+document.querySelectorAll<HTMLButtonElement>(".sidenav-tabs button[data-pane]").forEach((button) => {
   button.addEventListener("click", () => {
-    document.querySelectorAll(".sidenav button").forEach((b) => b.classList.remove("active"));
+    document.querySelectorAll(".sidenav-tabs button[data-pane]").forEach((b) => b.classList.remove("active"));
     button.classList.add("active");
     const docs = button.dataset.pane === "docs";
     $("#pane-chat").hidden = docs;
@@ -199,6 +199,22 @@ function formatCitationCount(count: number): string {
   return `${num(count, 0)} مصادر`;
 }
 
+function normalizeCitations(raw: unknown): SearchHit[] {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === "object"))
+    .map((item) => ({
+      chunk_id: String(item.chunk_id ?? ""),
+      document_id: String(item.document_id ?? ""),
+      filename: String(item.filename ?? "مستند"),
+      page: item.page == null ? null : Number(item.page),
+      section_path: item.section_path == null ? null : String(item.section_path),
+      snippet: String(item.snippet ?? ""),
+      score: Number(item.score ?? 0),
+      acl_tags: Array.isArray(item.acl_tags) ? item.acl_tags.map(String) : [],
+    }));
+}
+
 function renderSources(sources: SearchHit[]): void {
   const inline = $("#sources-inline");
   const drawerBody = $(".drawer-body");
@@ -264,14 +280,17 @@ async function openConversation(conversationId: string): Promise<void> {
       if (msg.role === "user") {
         renderTurn({ role: "user", text: msg.content, sources: [] });
       } else if (msg.role === "assistant") {
-        const bubble = renderTurn({ role: "assistant", text: msg.content, sources: msg.citations ?? [] });
+        const msgSources = normalizeCitations(msg.citations);
+        const bubble = renderTurn({ role: "assistant", text: msg.content, sources: msgSources });
         const meta = el("div", { className: "meta" });
-        const citationChip = `<span class="chip">${formatCitationCount((msg.citations ?? []).length)}</span>`;
+        const citationChip = `<span class="chip">${formatCitationCount(msgSources.length)}</span>`;
         const costChip = `<span class="chip">${egp(msg.cost_egp)} ج.م</span>`;
         const modelChip = msg.model_used ? `<span class="chip">${esc(msg.model_used)}</span>` : "";
         meta.innerHTML = `${citationChip}${costChip}${modelChip}`;
         bubble.appendChild(meta);
-        lastAssistantSources = msg.citations ?? [];
+        if (msgSources.length > 0) {
+          lastAssistantSources = msgSources;
+        }
         lastAssistantAnswer = msg.content;
         lastAssistantCost = msg.cost_egp;
         lastAssistantMessageId = msg.id;
@@ -311,7 +330,6 @@ async function send(): Promise<void> {
   activeChatController = controller;
   sendButton.disabled = true;
   setStreamStatus("جارٍ الاتصال بالبث الحي…", "streaming");
-  renderSources([]);
   try {
     await api.chatStream(message, (eventName, data) => {
       if (generation !== chatGeneration) return;
@@ -354,7 +372,7 @@ async function send(): Promise<void> {
         void loadConversations();
       } else if (eventName === "error") {
         bubble.textContent = String(data.message ?? "تعذّر إكمال الإجابة الآن. حاول لاحقاً.");
-        renderSources([]);
+        renderSources(exportSources);
         setStreamStatus("توقف البث", "err");
       }
     }, controller.signal, activeConversationId);
@@ -363,7 +381,7 @@ async function send(): Promise<void> {
       bubble.textContent = error instanceof ApiError
         ? error.message
         : "تعذّر إكمال الإجابة الآن. حاول لاحقاً أو تواصل مع مسؤول النظام.";
-      renderSources([]);
+      renderSources(exportSources);
       setStreamStatus("توقف البث", "err");
     }
   } finally {

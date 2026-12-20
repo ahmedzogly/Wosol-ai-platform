@@ -131,6 +131,7 @@ def main() -> int:
         "006_model_routes_and_hitl.sql",
         "007_ocr_and_retrieval_meta.sql",
         "008_conversations_messages_meta.sql",
+        "009_sovereigneg_reasoning_route.sql",
     )
     for index, filename in enumerate(migration_files, start=2):
         source = f"./infra/migrations/{filename}"

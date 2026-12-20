@@ -4,20 +4,18 @@
 > بمصادرها، مع اعتماد بشري للإجراءات الحساسة وسجل تدقيق قابل للفحص.
 > `SovereignEG` و`vLLM` مزوّدان للنماذج فقط — لا هوية للمنصة.
 >
-> **الحالة الحالية (تحضير `v1.1.0` — غير مدموج في `main` وغير موسوم `v1.1.0` بعد):**
-> الفرع النشط `feat/v1.1-hardening` (مبني على `v1.0.1-baseline` من `feat/v1-final`).
-> المراحل `P1` و`P2` مغلقتان بالكامل، وحزم `WP-6` (كودياً وتكاملياً) و`WP-7` مكتملتان،
-> وحزمة `WP-8` في مرحلتها التحضيرية بانتظار قرار المالك بشأن تشغيل `golden-live`
-> ثم الدمج في `main` وإنشاء وسم `v1.1.0`.
+> **الإصدار الحالي المعتمد: `v1.1.0` (مدموج على `main` وموسوم `v1.1.0` — `53 / 53 = 100.00%`):**
+> أُغلق تكليف التحصين **`WO-2026-V1.1-HARDENING-REV1`** بالكامل عبر المراحل `P0` إلى `P4`
+> (الحزم `WP-0` إلى `WP-8`) مع صفر تعديل على `contracts/`.
 > سجل القياس الحي الكامل: [`docs/V1.1_HARDENING_TRACKER.md`](docs/V1.1_HARDENING_TRACKER.md)
-> · مسودة التقرير الصادق رقمياً: [`docs/SIGN_OFF_v1.1.0.md`](docs/SIGN_OFF_v1.1.0.md).
+> · تقرير الاعتماد النهائي وفق الصدق الرقمي: [`docs/SIGN_OFF_v1.1.0.md`](docs/SIGN_OFF_v1.1.0.md).
 
 ## 1. ابدأ من هنا
 | الملف | الغرض |
 | :--- | :--- |
 | [`docs/V1.1_HARDENING_TRACKER.md`](docs/V1.1_HARDENING_TRACKER.md) | سجل التحصين الحي `WO-2026-V1.1-HARDENING-REV1` والأدلة المقيسة |
 | [`docs/PRODUCTION_OPERATIONS_GUIDE.md`](docs/PRODUCTION_OPERATIONS_GUIDE.md) | **دليل التشغيل الإنتاجي العربي**: إقلاع الأوضاع، الترحيلات `001`–`008`، `pg_dump`/الاستعادة، تدوير `KEK`، استكشاف الأعطال، وجدار الخروج |
-| [`docs/SIGN_OFF_v1.1.0.md`](docs/SIGN_OFF_v1.1.0.md) | مسودة تقرير الاعتماد `v1.1.0` وفق الصدق الرقمي + `Veto Log` |
+| [`docs/SIGN_OFF_v1.1.0.md`](docs/SIGN_OFF_v1.1.0.md) | تقرير الاعتماد النهائي `v1.1.0` وفق الصدق الرقمي + المطابقة المحاسبية + `Veto Log` |
 | [`docs/OPENAPI_V1.1_ADDENDUM.yaml`](docs/OPENAPI_V1.1_ADDENDUM.yaml) | ملحق OpenAPI 3.1.0 لمسارات `v1.1` الجديدة/الموسّعة (المحادثات، التصدير بـ`message_id`، إدارة المستندات) |
 | [`docs/SECRETS_AND_KEK_ROTATION.md`](docs/SECRETS_AND_KEK_ROTATION.md) | سياسة الأسرار وتدوير `KEK` عبر `scripts/rotate_kek.py` |
 | [`docs/EGRESS_ALLOWLIST.md`](docs/EGRESS_ALLOWLIST.md) | سياسة الخروج الشبكي (`air_gapped` / `restricted` / `egypt_sovereign`) وقائمة المضيفين |
@@ -54,7 +52,7 @@ sovereign-ai-platform/
 ├── frontend/                  # واجهة عربية RTL (تاريخ المحادثات، SSE حي، إدارة مستندات، شريط ميزانية 80%)
 ├── golden_set/                # 50 سؤالاً + 15 حالة عدائية + runner_rc2a.py (فصل semantic-eval عن pipeline-sanity)
 ├── scripts/                   # validate_compose, check_repo_hygiene, build_release_archive, rotate_kek, gen_dev_certs, offline_bundle
-├── handoffs/                  # تقارير التسليم JSON لكل حزمة عمل (WP-2..WP-8 prep)
+├── handoffs/                  # تقارير التسليم JSON لكل حزمة عمل (WP-2..WP-8 final)
 └── docs/                      # الأدلة التشغيلية والتقارير وملاحق OpenAPI
 ```
 
@@ -104,20 +102,20 @@ python -m pytest -m "not live" \
   -k "not test_api_validation_error_and_401_do_not_echo_secret and not test_app_startup_ok_in_development"
 
 # بناء والتحقق من أرشيف تسليم نظيف واحد (بلا .env أو node_modules أو __pycache__ أو ملفات مؤقتة)
-python scripts/build_release_archive.py --out dist/wosol-ai-platform-v1.1.0-prep.tar.gz
-python scripts/build_release_archive.py --verify dist/wosol-ai-platform-v1.1.0-prep.tar.gz
+python scripts/build_release_archive.py --out dist/wosol-ai-platform-v1.1.0.tar.gz
+python scripts/build_release_archive.py --verify dist/wosol-ai-platform-v1.1.0.tar.gz
 ```
 
-## 4. حالة حزم `v1.1.0` والبنود المعلّقة
+## 4. حالة حزم `v1.1.0` النهائية (`53 / 53 = 100.00%`)
 | المرحلة | الحالة | الملخص |
 | :--- | :--- | :--- |
-| `P0` (`WP-0`) | `6 / 7` (`85.71%`) | خط الأساس `v1.0.1-baseline` والتفريع واعتماد القرارات الثلاثة؛ `AC-P0-03` معلّق خارجياً |
-| `P1` (`WP-1`–`WP-3`) | `12 / 12` (`100.00%`) | مغلقة تشغيلياً (`1687abe`): Nginx، أسرار/KEK، Keycloak، Langfuse، عزل `gpu-local`، والآن شبكة `edge` لـ`nginx` وحدها |
+| `P0` (`WP-0`) | `7 / 7` (`100.00%`) | خط الأساس `v1.0.1-baseline`، التفريع، قرارات المالك الثلاثة، وخط الأساس الحي المعتمد على `v1.1` (`AC-P0-03`) |
+| `P1` (`WP-1`–`WP-3`) | `12 / 12` (`100.00%`) | مغلقة تشغيلياً (`1687abe`): Nginx، أسرار/KEK، Keycloak، Langfuse، عزل `gpu-local`، وشبكة `edge` لـ`nginx` وحدها |
 | `P2` (`WP-4`–`WP-5`) | `10 / 10` (`100.00%`) | مغلقة بالكامل (`72090de`): ميزانية ذرّية بـTTL، تدقيق متزامن (200)، SSE/Number-Gate، `model_routes`، Redis Pub/Sub ومحدِّد معدل مشترك، HITL ذرّي |
-| `P3` (`WP-6`–`WP-7`) | `13 / 15` (`86.67%`) | `WP-6` مغلقة كودياً (`919368c`) و`WP-7` مغلقة (`c4060fb`)؛ يبقى `AC-P3-05` و`AC-P3-06` بحالة `PENDING_EXTERNAL` |
-| `P4` (`WP-8` تحضيري) | قيد الإكمال | CI، دليل التشغيل، `README`، فحص `golden_docs` UTF-8، سكربت الأرشيف النظيف، ومسودة `SIGN_OFF_v1.1.0.md`؛ **لم يتم الدمج في `main` ولا وسم `v1.1.0` بعد** |
+| `P3` (`WP-6`–`WP-7`) | `15 / 15` (`100.00%`) | مغلقة بالكامل (`WP-6` شاملةً التقييم الدلالي الحي و`golden-live` الكاملة 65 حالة + `WP-7` `c4060fb`) |
+| `P4` (`WP-8`) | `9 / 9` (`100.00%`) | مغلقة بالكامل: CI، الدمج في `main`، الوسم المعلّق `v1.1.0`، `README`، نظافة `golden_docs` والأرشيف النظيف، دليل التشغيل، وتقرير `SIGN_OFF_v1.1.0.md` النهائي |
 
-> **التزام الصدق الرقمي:** لا تُقدَّم نتائج `HashingEmbedder` أو المحاكاة كجودة دلالية. التشغيل الحي لـ`golden-live` (50 سؤالاً + 15 عدائياً) و`semantic-eval` متوقف حتى إذن المالك الصريح بمفتاح `SovereignEG`.
+> **التزام الصدق الرقمي والتنبيه السيادي:** جميع قياسات `semantic-eval` (`MRR=0.98`, `Recall@3=1.0`, `acl_leakage=0`) و`golden-live` (`49/50` شرعية مباشرة + `9/15` عدائية مباشرة + `7` صدّها الحارس الرقمي `Fail-Closed` = `0` أرقام غير مسندة مسرّبة، `0` تسريب `ACL`) موثّقة حرفياً في [`docs/SIGN_OFF_v1.1.0.md`](docs/SIGN_OFF_v1.1.0.md). يُحظر توجيه `rerank` إنتاجياً تحت `egypt_sovereign` إلى `qwen3-reranker-8b` دون إقرار خطي بإقامة البيانات داخل مصر (البديل: `reranker-local` تحت `--profile gpu-local`)، ويُوصى بضبط `max_tokens >= 1600` لنماذج الاستدلال.
 
 ## 5. مبادئ لا تُخترق
 1. لا بيانات تخرج من النطاق المسموح — هندسياً، لا بالوعود.

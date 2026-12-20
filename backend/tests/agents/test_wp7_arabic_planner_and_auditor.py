@@ -169,3 +169,24 @@ def test_tenant_admin_keeps_cross_department_read_and_publish():
     ctx = AclContext("t-1", None, ("tenant_admin",), "u-admin")
     assert set(derive_tags(ctx, POLICIES)) == {"finance:2026", "hr", "legal:contracts", "public"}
     assert can_publish_departments(["finance", "hr", "legal"], roles=("tenant_admin",), dept_id=None)
+
+
+def test_arabic_noun_nisbah_does_not_skip_rag_retrieval():
+    res1 = plan("ما هو الحد الأعلى لمصروف الصيانة الطارئة ونسبة مراجعة الفواتير؟")
+    assert res1.needs_retrieval is True
+    assert res1.needs_calc is False
+    assert res1.intent != CALC
+
+    res2 = plan("ما هي نسبة الضريبة المطبقة؟")
+    assert res2.needs_retrieval is True
+    assert res2.needs_calc is False
+
+    # Explicit calculation requests without/with expressions remain CALC with no RAG bypass.
+    res3 = plan("احسب نسبة 14% من 100000")
+    assert res3.intent == CALC
+    assert res3.needs_retrieval is False
+
+    res4 = plan("احسب 100000 * 0.14")
+    assert res4.intent == CALC
+    assert res4.needs_calc is True
+    assert res4.needs_retrieval is False

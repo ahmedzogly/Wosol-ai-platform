@@ -363,6 +363,26 @@ def test_reranker_mrr_and_recall_before_after_on_arabic_hard_negatives(mock_svc)
     assert CompositeReranker(fail_open_in_dev=True).rerank("سؤال", ["نص"], tenant_id=tenant) is None
 
 
+def test_composite_reranker_skips_gateway_without_route_denied_when_unconfigured():
+    from gateway.crypto import generate_kek
+    from gateway.engine import SovereignModelGateway
+    from rag.reranker import RerankerUnavailable
+
+    audits: list[dict] = []
+    gw = SovereignModelGateway(generate_kek(), audit_sink=audits.append, egress_mode="egypt_sovereign")
+    tenant = "11111111-1111-1111-1111-111111111111"
+    gw.tenant_max_tiers[tenant] = Tier.EGYPT_SOVEREIGN
+
+    rr_dev = CompositeReranker(gateway_reranker=GatewayReranker(gw), fail_open_in_dev=True)
+    assert rr_dev.rerank("سؤال", ["مقطع"], tenant_id=tenant) is None
+    assert not any(a.get("action") == "route.denied" for a in audits)
+    assert gw.has_enabled_route("rerank", tenant) is False
+
+    rr_prod = CompositeReranker(gateway_reranker=GatewayReranker(gw), fail_open_in_dev=False)
+    with pytest.raises(RerankerUnavailable):
+        rr_prod.rerank("سؤال", ["مقطع"], tenant_id=tenant)
+
+
 # ===========================================================================
 # AC-P3-05 & AC-P3-06: فصل تقرير الجودة الدلالية عن سلامة الأنابيب وجاهزية golden-live
 # ===========================================================================

@@ -44,7 +44,7 @@ class GatewayNarrator:
     """تنفيذ الإنتاج: يمرّ حصراً عبر بوابة المزوّدين (complete_text)."""
 
     gateway: GatewayLike
-    max_tokens: int = 700
+    max_tokens: int = 1600
     last_usage: dict[str, Any] = field(default_factory=dict)
     last_cost_egp: float = 0.0
     last_latency_ms: int = 0

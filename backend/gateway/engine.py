@@ -957,6 +957,15 @@ class SovereignModelGateway:
                      and r.task_profile == task_profile and r.tenant_id in (None, tenant_id))
         return self.providers[decision.provider.id], route
 
+    def has_enabled_route(self, task_profile: str, tenant_id: str | None = None) -> bool:
+        """Read-only check for an enabled route without emitting route.denied audit events."""
+        return any(
+            r.task_profile == task_profile
+            and r.is_enabled
+            and (tenant_id is None or r.tenant_id in (None, tenant_id))
+            for r in self.routes
+        )
+
     def set_budget(self, tenant_id: str, cap_egp: float) -> None:
         self.budget_cap_egp[tenant_id] = cap_egp
         if self._repo is not None:

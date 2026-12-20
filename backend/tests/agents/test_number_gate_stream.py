@@ -193,3 +193,62 @@ def test_hallucinated_number_inside_numbered_list_aborts_with_zero_leakage(parts
     joined = "".join(emitted)
     for bad in forbidden:
         assert bad not in joined, f"leaked {bad!r} in {joined!r}"
+
+
+def test_bold_markdown_numbered_list_passes_and_hallucination_blocks():
+    chunks = ["سقف الاعتماد 48,000 ج.م.", "نسبة الضريبة 14%."]
+    ok_text = _stream_through_gate(
+        ["**", "1", ".", "**", " سقف الاعتماد ", "48,000", " ج.م.\n", "**", "2", ".", "**", " نسبة الضريبة ", "14", "%."],
+        retrieved=chunks,
+    )
+    assert "**1.** سقف الاعتماد 48,000 ج.م." in ok_text
+    assert "**2.** نسبة الضريبة 14%." in ok_text
+
+    gate = NumberGateStream(retrieved_chunks=chunks)
+    emitted: list[str] = []
+    with pytest.raises(StreamNumberViolation):
+        for part in ["**1.** ارتفعت الإيرادات إلى ", "987", ",", "654", " ج.م."]:
+            safe = gate.push(part)
+            if safe:
+                emitted.append(safe)
+        gate.flush()
+    joined = "".join(emitted)
+    for bad in ("987", "654", "9"):
+        assert bad not in joined, f"leaked {bad!r} in {joined!r}"
+
+
+def test_numeric_guardrail_logs_stage_and_rejected_tokens_without_doc_text(caplog):
+    import logging
+
+    class StreamNarrator:
+        last_cost_egp = 0.01
+        last_provider_id = None
+        last_provider_slug = "mock-stream"
+        last_sovereignty_tier = "air_gapped"
+        last_model_name = "mock-model"
+
+        def narrate_stream(self, **_kwargs):
+            for chunk in ("الغرامة هي ", "888", ",888", " ج.م في البند."):
+                yield chunk
+
+    class StaticRetriever:
+        def search(self, *_args, **_kwargs):
+            return [_Hit(CHUNKS[0])]
+
+    ledger = HashChainedLedger()
+    agent = SovereignAgent(gateway=object(), retriever=StaticRetriever(),
+                           audit=ledger, narrator=StreamNarrator())
+    ctx = AclContext("11111111-1111-1111-1111-111111111111", "dept-legal", ("employee",), "u-1")
+    with caplog.at_level(logging.WARNING, logger="agents.graph"):
+        events = list(agent.run(
+            message="ما غرامة التأخير؟",
+            ctx=ctx,
+            policies=[ACLPolicy(resource_tag="public")],
+            tenant_id="11111111-1111-1111-1111-111111111111",
+            requested_tier="air_gapped",
+        ))
+    assert any(ev.type == "error" and ev.data["code"] == NumericVerificationError.code for ev in events)
+    assert "stream_gate" in caplog.text
+    assert "888,888" in caplog.text
+    assert "البند السابع" not in caplog.text
+    assert "2,400,000" not in caplog.text

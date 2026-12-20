@@ -90,6 +90,14 @@ class GatewayReranker:
     def available(self) -> bool:
         return self.gateway is not None and hasattr(self.gateway, "rerank")
 
+    def available_for(self, tenant_id: str | None = None) -> bool:
+        if not self.available:
+            return False
+        checker = getattr(self.gateway, "has_enabled_route", None)
+        if callable(checker):
+            return bool(checker("rerank", tenant_id))
+        return True
+
     def rerank(
         self,
         query: str,
@@ -145,7 +153,7 @@ class CompositeReranker:
                 return self.local.rerank(query, candidates, tenant_id=tenant_id)
             except RerankerUnavailable as exc:
                 logger.warning("local reranker unavailable, falling back: %s", exc)
-        if self.gateway_reranker and self.gateway_reranker.available:
+        if self.gateway_reranker and self.gateway_reranker.available_for(tenant_id):
             try:
                 return self.gateway_reranker.rerank(query, candidates, tenant_id=tenant_id)
             except Exception as exc:  # noqa: BLE001

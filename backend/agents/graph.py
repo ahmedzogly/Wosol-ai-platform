@@ -16,6 +16,7 @@ backend/agents/graph.py  ·  Agent 04
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 import time
@@ -27,6 +28,8 @@ from agents.pii import redact_for_llm, summarize_hits, find_pii
 from .tools.calc import CalcError, calculate
 from verification.number_gate import NumberGateStream, StreamNumberViolation
 from verification.numeric_verifier import NumericVerifier
+
+logger = logging.getLogger(__name__)
 
 # ------------------------------------------------------------------ حدود
 class GatewayPort(Protocol):
@@ -70,10 +73,10 @@ _MONEY_WORDS = (
     "جنيه", "ج.م", "مبلغ", "راتب", "رواتب", "قسط", "ضريبة", "قيمة مضافة",
     "تكلفة", "تكاليف", "إجمالي", "ميزانية", "نفقات", "إيرادات", "مصروفات", "مالي", "المالية",
 )
-# «كم» وحدها استفهام عددي لا طلب حساب: لا تُصنَّف حساباً إلا مع تعبير فعلي،
-# وإلا فُقد الاسترجاع في أسئلة مثل «كم مدة الإجازة المرضية؟».
+# «كم» و«نسبة» وحدهما استفهام أو اسم شائع لا طلب حساب: لا يُصنَّفان حساباً بلا تعبير فعلي،
+# وإلا فُقد الاسترجاع في أسئلة مثل «ونسبة مراجعة الفواتير؟» أو «كم مدة الإجازة؟».
 _CALC_WORDS = (
-    "احسب", "ناتج", "ضرب", "قسمة", "نسبة", "معادلة",
+    "احسب", "ناتج", "ضرب", "قسمة", "معادلة",
     "اجمع", "مجموع", "اطرح", "الفرق الحسابي", "متوسط حسابي", "حساب",
 )
 _CONTRACT_WORDS = (
@@ -356,10 +359,14 @@ class SovereignAgent:
                                     fallback_used=False, mode="llm")
 
         violations = [token.raw for token in result.violations]
+        logger.warning(
+            "numeric guardrail rejected stage=compose tokens=%s streaming=False",
+            violations,
+        )
         self._audit(tenant_id, "guardrail.numeric_violation",
-                    {"violations": violations, "attempt": 1})
+                    {"violations": violations, "attempt": 1, "stage": "compose"})
         self._audit(tenant_id, "guardrail.numeric_rejected",
-                    {"violations": violations, "attempts": 1,
+                    {"violations": violations, "attempts": 1, "stage": "compose",
                      "reason_code": NumericVerificationError.code})
         raise NumericVerificationError(
             "لم تجتز الإجابة التحقق الرقمي بعد استدعاء واحد؛ رُفض إرسالها.")
@@ -482,6 +489,7 @@ class SovereignAgent:
                 tool_outputs=list(tool_values.values()),
                 retrieved_chunks=retrieved_chunks,
             )
+            guardrail_stage = "stream_gate"
             try:
                 for delta in self.narrator.narrate_stream(
                     message=message, context_blocks=context_blocks,
@@ -499,6 +507,7 @@ class SovereignAgent:
                 if not answer:
                     raise RuntimeError("لم يُرجع المزوّد نصاً؛ رُفض تركيب إجابة بديلة صامتة")
                 # Final comprehensive numeric verification before emitting done / saving.
+                guardrail_stage = "final_check"
                 final_check = self.verifier.verify(
                     answer,
                     tool_outputs=list(tool_values.values()),
@@ -513,11 +522,18 @@ class SovereignAgent:
                     )
             except StreamNumberViolation as exc:
                 violations = [token.raw for token in exc.violations] or [exc.token]
+                logger.warning(
+                    "numeric guardrail rejected stage=%s tokens=%s streaming=True",
+                    guardrail_stage,
+                    violations,
+                )
                 self._audit(tenant_id, "guardrail.numeric_violation",
-                            {"violations": violations, "attempt": 1, "streaming": True})
+                            {"violations": violations, "attempt": 1,
+                             "streaming": True, "stage": guardrail_stage})
                 self._audit(tenant_id, "guardrail.numeric_rejected",
                             {"violations": violations, "attempts": 1,
-                             "reason_code": NumericVerificationError.code, "streaming": True})
+                             "reason_code": NumericVerificationError.code,
+                             "streaming": True, "stage": guardrail_stage})
                 yield AgentEvent("error", {
                     "code": NumericVerificationError.code,
                     "message": str(exc),

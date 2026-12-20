@@ -66,8 +66,10 @@ class NumberGateStream:
             | self.verifier.allowed_set(retrieved_chunks, wildcard=False)
         )
         self._buf = ""
-        self._mode: str | None = None   # None | "num" | "num_space" | "ord_after_paren" | "bracket" | "sign"
+        self._mode: str | None = None   # None | "num" | "num_space" | "ord_after_paren" | "ord_after_bold" | "bracket" | "sign"
         self._at_line_start = True
+        self._line_start_stars = 0
+        self._bold_close_stars = 0
         self._prev_tail = ""
         self._emitted_parts: list[str] = []
 
@@ -146,6 +148,17 @@ class NumberGateStream:
                     self._mode = None
                     self._emit(ch, out)
                     i += 1
+                elif ch == "*" and self._at_line_start and self._line_start_stars == 2:
+                    norm_cur = self.verifier.normalize_digits(self._buf)
+                    if re.fullmatch(r"\d{1,2}[.)\-،]", norm_cur) and Decimal(norm_cur[:-1]) < 20:
+                        self._buf += ch
+                        self._bold_close_stars = 1
+                        self._mode = "ord_after_bold"
+                        i += 1
+                        continue
+                    self._verify_and_emit(self._buf, out)
+                    self._buf = ""
+                    self._mode = None
                 elif ch in ("%", "٪"):
                     self._buf += ch
                     i += 1
@@ -155,6 +168,25 @@ class NumberGateStream:
                 else:
                     self._verify_and_emit(self._buf, out)
                     self._buf = ""
+                    self._mode = None
+                    # Re-process current char in normal mode
+            elif self._mode == "ord_after_bold":
+                if ch == "*" and self._bold_close_stars < 2:
+                    self._buf += ch
+                    self._bold_close_stars += 1
+                    i += 1
+                elif self._bold_close_stars == 2 and ch in " \t\u00a0\u202f\r\n":
+                    self._emit(self._buf, out)
+                    self._buf = ""
+                    self._bold_close_stars = 0
+                    self._mode = None
+                    self._emit(ch, out)
+                    i += 1
+                else:
+                    # Not a valid "**1.** " line-start marker; verify strictly.
+                    self._verify_and_emit(self._buf, out, followed_by_ws=False)
+                    self._buf = ""
+                    self._bold_close_stars = 0
                     self._mode = None
                     # Re-process current char in normal mode
             elif self._mode == "ord_after_paren":
@@ -250,8 +282,14 @@ class NumberGateStream:
         if "\n" in text:
             after_nl = text.rsplit("\n", 1)[-1]
             self._at_line_start = not after_nl.strip()
+            self._line_start_stars = 0
+            if self._at_line_start and after_nl.lstrip(" \t") and set(after_nl.lstrip(" \t")) == {"*"}:
+                pass
+        elif self._at_line_start and text and set(text) == {"*"} and self._line_start_stars + len(text) <= 2:
+            self._line_start_stars += len(text)
         elif text.strip():
             self._at_line_start = False
+            self._line_start_stars = 0
 
     def _verify_and_emit(self, raw_span: str, out: list[str], *, followed_by_ws: bool = False) -> None:
         # Preserve trailing sentence punctuation outside numeric verification.

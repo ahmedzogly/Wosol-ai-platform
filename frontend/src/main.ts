@@ -1,8 +1,8 @@
 import "./styles.css";
 import {
-  ApiError, ROLES, api, setAccessToken, setDemoAuthEnabled, setRole,
-  type AuditEntry, type ChatDone, type HitlRequest, type IndexedDocument, type ModelRoute,
-  type Provider, type SearchHit,
+  ApiError, ROLES, api, getRole, setAccessToken, setDemoAuthEnabled, setRole,
+  type AuditEntry, type BudgetStatus, type ChatDone, type ConversationSummary,
+  type HitlRequest, type IndexedDocument, type ModelRoute, type Provider, type SearchHit,
 } from "./api";
 
 /* --------------------------------- أدوات --------------------------------- */
@@ -132,10 +132,18 @@ const chatLog = $("#chat-log");
 let exportSources: SearchHit[] = [];
 let exportAnswer = "";
 let exportCostEgp = 0;
+let exportMessageId: string | null = null;
 let exportReady = false;
+let activeConversationId: string | null = null;
 let chatGeneration = 0;
 let identityGeneration = 0;
 let activeChatController: AbortController | null = null;
+
+function setStreamStatus(label: string, kind: "idle" | "streaming" | "ok" | "err" = "idle"): void {
+  const node = $("#stream-status");
+  node.textContent = label;
+  node.className = `chip stream-status ${kind === "idle" ? "" : kind}`.trim();
+}
 
 function setExportReady(ready: boolean): void {
   exportReady = ready;
@@ -143,21 +151,31 @@ function setExportReady(ready: boolean): void {
   $<HTMLButtonElement>("#export-pdf").disabled = !ready;
 }
 
-function clearChatSession(): void {
+function resetActiveConversation(): void {
   chatGeneration += 1;
-  identityGeneration += 1;
   activeChatController?.abort();
   activeChatController = null;
+  activeConversationId = null;
   chatLog.innerHTML = "";
   $<HTMLTextAreaElement>("#chat-input").value = "";
   exportSources = [];
   exportAnswer = "";
   exportCostEgp = 0;
+  exportMessageId = null;
   setExportReady(false);
   renderSources([]);
-  $("#documents-index").innerHTML = "<p class='empty'>جارٍ تحميل المستندات المتاحة...</p>";
-  $("#drawer").hidden = true;
+  setStreamStatus("جاهز", "idle");
   $<HTMLButtonElement>("#chat-send").disabled = false;
+  document.querySelectorAll(".history-item").forEach((elItem) => elItem.classList.remove("active"));
+}
+
+function clearChatSession(): void {
+  identityGeneration += 1;
+  resetActiveConversation();
+  $("#conversations-list").innerHTML = "<p class='empty'>لا توجد محادثات بعد.</p>";
+  $("#documents-index").innerHTML = "<p class='empty'>جارٍ تحميل المستندات المتاحة...</p>";
+  $("#budget-banner").hidden = true;
+  $("#drawer").hidden = true;
 }
 
 
@@ -204,6 +222,79 @@ function renderTurn(turn: ChatTurn): HTMLElement {
   return node;
 }
 
+async function loadConversations(): Promise<void> {
+  const list = $("#conversations-list");
+  const generation = identityGeneration;
+  try {
+    const items: ConversationSummary[] = await api.conversations(30);
+    if (generation !== identityGeneration) return;
+    if (!items.length) {
+      list.innerHTML = "<p class='empty'>لا توجد محادثات محفوظة.</p>";
+      return;
+    }
+    list.innerHTML = items.map((c) => `
+      <button type="button" class="history-item ${c.id === activeConversationId ? "active" : ""}" data-id="${esc(c.id)}">
+        <span>${esc(c.title)}</span>
+        <small>${num(c.message_count, 0)} رسالة · ${egp(c.total_cost_egp)} ج.م</small>
+      </button>`).join("");
+    list.querySelectorAll<HTMLButtonElement>(".history-item").forEach((btn) =>
+      btn.addEventListener("click", () => void openConversation(btn.dataset.id as string)));
+  } catch (error) {
+    if (generation !== identityGeneration) return;
+    if (error instanceof ApiError && error.status === 403) {
+      list.innerHTML = "<p class='empty'>دور auditor لا يعرض محتوى المحادثات.</p>";
+    } else {
+      list.innerHTML = "<p class='empty'>لا توجد محادثات متاحة.</p>";
+    }
+  }
+}
+
+async function openConversation(conversationId: string): Promise<void> {
+  const generation = identityGeneration;
+  try {
+    const detail = await api.conversation(conversationId);
+    if (generation !== identityGeneration) return;
+    resetActiveConversation();
+    activeConversationId = detail.id;
+    let lastAssistantSources: SearchHit[] = [];
+    let lastAssistantAnswer = "";
+    let lastAssistantCost = 0;
+    let lastAssistantMessageId: string | null = null;
+    for (const msg of detail.messages) {
+      if (msg.role === "user") {
+        renderTurn({ role: "user", text: msg.content, sources: [] });
+      } else if (msg.role === "assistant") {
+        const bubble = renderTurn({ role: "assistant", text: msg.content, sources: msg.citations ?? [] });
+        const meta = el("div", { className: "meta" });
+        const citationChip = `<span class="chip">${formatCitationCount((msg.citations ?? []).length)}</span>`;
+        const costChip = `<span class="chip">${egp(msg.cost_egp)} ج.م</span>`;
+        const modelChip = msg.model_used ? `<span class="chip">${esc(msg.model_used)}</span>` : "";
+        meta.innerHTML = `${citationChip}${costChip}${modelChip}`;
+        bubble.appendChild(meta);
+        lastAssistantSources = msg.citations ?? [];
+        lastAssistantAnswer = msg.content;
+        lastAssistantCost = msg.cost_egp;
+        lastAssistantMessageId = msg.id;
+      }
+    }
+    renderSources(lastAssistantSources);
+    if (lastAssistantMessageId && lastAssistantAnswer.trim()) {
+      exportAnswer = lastAssistantAnswer;
+      exportSources = [...lastAssistantSources];
+      exportCostEgp = lastAssistantCost;
+      exportMessageId = lastAssistantMessageId;
+      setExportReady(true);
+    }
+    setStreamStatus("محادثة محفوظة", "ok");
+    document.querySelectorAll<HTMLButtonElement>(".history-item").forEach((btn) =>
+      btn.classList.toggle("active", btn.dataset.id === conversationId));
+  } catch (error) {
+    fail(error);
+  }
+}
+
+$("#new-chat").addEventListener("click", () => resetActiveConversation());
+
 async function send(): Promise<void> {
   const input = $<HTMLTextAreaElement>("#chat-input");
   const sendButton = $<HTMLButtonElement>("#chat-send");
@@ -219,11 +310,16 @@ async function send(): Promise<void> {
   const controller = new AbortController();
   activeChatController = controller;
   sendButton.disabled = true;
+  setStreamStatus("جارٍ الاتصال بالبث الحي…", "streaming");
   renderSources([]);
   try {
     await api.chatStream(message, (eventName, data) => {
       if (generation !== chatGeneration) return;
-      if (eventName === "token") {
+      if (eventName === "tool_call") {
+        const tool = String(data.tool ?? "");
+        setStreamStatus(tool === "calc" ? "جارٍ الحساب الحتمي…" : "جارٍ البحث في المستندات…", "streaming");
+      } else if (eventName === "token") {
+        setStreamStatus("جارٍ البث الحي…", "streaming");
         answer += String(data.text ?? "");
         bubble.textContent = answer;
       } else if (eventName === "citation") {
@@ -237,29 +333,38 @@ async function send(): Promise<void> {
       } else if (eventName === "done") {
         const done = data as unknown as ChatDone;
         const finalAnswer = done.answer || answer;
+        if (done.conversation_id) activeConversationId = done.conversation_id;
         bubble.textContent = finalAnswer;
         renderSources(sources);
-        if (sources.length > 0 && finalAnswer.trim()) {
+        if (finalAnswer.trim() && (sources.length > 0 || done.message_id)) {
           exportAnswer = finalAnswer;
           exportSources = [...sources];
           exportCostEgp = done.cost_egp;
+          exportMessageId = done.message_id ?? null;
           setExportReady(true);
         }
         const meta = el("div", { className: "meta" });
         meta.innerHTML = `
           <span class="chip">${formatCitationCount(done.citations)}</span>
-          <span class="chip">${egp(done.cost_egp)} ج.م</span>`;
+          <span class="chip">${egp(done.cost_egp)} ج.م</span>
+          ${done.model_used ? `<span class="chip">${esc(done.model_used)}</span>` : ""}`;
         bubble.appendChild(meta);
         chatLog.scrollTop = chatLog.scrollHeight;
+        setStreamStatus("اكتمل البث · مُتحقَّق رقمياً", "ok");
+        void loadConversations();
       } else if (eventName === "error") {
         bubble.textContent = String(data.message ?? "تعذّر إكمال الإجابة الآن. حاول لاحقاً.");
         renderSources([]);
+        setStreamStatus("توقف البث", "err");
       }
-    }, controller.signal);
-  } catch {
+    }, controller.signal, activeConversationId);
+  } catch (error) {
     if (generation === chatGeneration) {
-      bubble.textContent = "تعذّر إكمال الإجابة الآن. حاول لاحقاً أو تواصل مع مسؤول النظام.";
+      bubble.textContent = error instanceof ApiError
+        ? error.message
+        : "تعذّر إكمال الإجابة الآن. حاول لاحقاً أو تواصل مع مسؤول النظام.";
       renderSources([]);
+      setStreamStatus("توقف البث", "err");
     }
   } finally {
     if (generation === chatGeneration) {
@@ -283,7 +388,7 @@ async function download(format: "xlsx" | "pdf"): Promise<void> {
   if (!exportReady || !exportAnswer) return;
   try {
     const blob = await api.exportReport(
-      format, "تقرير موثّق", exportAnswer, exportSources, exportCostEgp);
+      format, "تقرير موثّق", exportAnswer, exportSources, exportCostEgp, exportMessageId);
     const url = URL.createObjectURL(blob);
     const link = el("a") as HTMLAnchorElement;
     link.href = url;
@@ -307,9 +412,18 @@ function formatChunkCount(count: number): string {
   if (count === 2) return "مقطعان";
   return `${num(count, 0)} مقاطع`;
 }
+function formatDocumentStatus(doc: IndexedDocument): { label: string; cls: string } {
+  if (doc.status === "quarantined") return { label: "محجور", cls: "warn" };
+  if (doc.status === "failed") return { label: "فشل", cls: "err" };
+  if (doc.lifecycle === "superseded") return { label: "مؤرشف", cls: "" };
+  if (doc.status === "indexed" && doc.lifecycle === "active") return { label: "مفهرس · نشط", cls: "ok" };
+  return { label: `${doc.status} · ${doc.lifecycle}`, cls: "" };
+}
+
 async function loadDocuments(): Promise<void> {
   const container = $("#documents-index");
   const generation = identityGeneration;
+  const canManage = getRole() !== "auditor";
   try {
     const documents: IndexedDocument[] = await api.documents();
     if (generation !== identityGeneration) return;
@@ -319,21 +433,64 @@ async function loadDocuments(): Promise<void> {
     }
     container.innerHTML = `
       <table class="compact-documents">
-        <thead><tr><th>اسم الملف</th><th>الأقسام</th><th>المقاطع</th><th>تاريخ السريان</th><th>الحالة</th></tr></thead>
+        <thead><tr><th>اسم الملف</th><th>الأقسام</th><th>المقاطع</th><th>الحالة والجودة</th><th>إجراءات</th></tr></thead>
         <tbody>${documents.map((doc) => {
           const departments = doc.departments
             .map((code) => uploadDepartmentLabels[code] ?? code).join("، ") || "—";
-          const state = doc.status === "indexed" && doc.lifecycle === "active"
-            ? "مفهرس · نشط" : `${doc.status} · ${doc.lifecycle}`;
+          const status = formatDocumentStatus(doc);
+          const ocrBadge = doc.ocr_used
+            ? `<span class="chip warn">OCR${doc.ocr_confidence != null ? ` · ${Math.round(doc.ocr_confidence * 100)}%` : ""}</span>`
+            : "";
+          const warnings = (doc.warnings ?? []).length
+            ? `<small class="doc-warning">${esc((doc.warnings ?? []).join(" · "))}</small>`
+            : "";
+          const actions = canManage
+            ? `<div class="doc-actions">
+                <button type="button" class="ghost doc-reindex" data-id="${esc(doc.id)}">إعادة فهرسة</button>
+                <button type="button" class="ghost doc-supersede" data-id="${esc(doc.id)}">أرشفة</button>
+                <button type="button" class="ghost doc-delete" data-id="${esc(doc.id)}">حذف</button>
+              </div>`
+            : "<small class='muted'>بيانات وصفية فقط</small>";
           return `<tr>
-            <td>${esc(doc.filename)}</td>
+            <td>${esc(doc.filename)}<br><small class="muted">${esc(doc.effective_date ?? "—")}</small></td>
             <td>${esc(departments)}</td>
             <td>${formatChunkCount(doc.chunks)}</td>
-            <td>${esc(doc.effective_date ?? "—")}</td>
-            <td>${esc(state)}</td>
+            <td>
+              <div class="doc-badges">
+                <span class="chip ${status.cls}">${esc(status.label)}</span>
+                ${ocrBadge}
+              </div>
+              ${warnings}
+            </td>
+            <td>${actions}</td>
           </tr>`;
         }).join("")}</tbody>
       </table>`;
+
+    container.querySelectorAll<HTMLButtonElement>(".doc-reindex").forEach((btn) =>
+      btn.addEventListener("click", async () => {
+        try {
+          await api.reindexDocument(btn.dataset.id as string);
+          toast("تمت إعادة فهرسة المستند");
+          await loadDocuments();
+        } catch (error) { fail(error); }
+      }));
+    container.querySelectorAll<HTMLButtonElement>(".doc-supersede").forEach((btn) =>
+      btn.addEventListener("click", async () => {
+        try {
+          await api.supersedeDocument(btn.dataset.id as string);
+          toast("تمت أرشفة المستند");
+          await loadDocuments();
+        } catch (error) { fail(error); }
+      }));
+    container.querySelectorAll<HTMLButtonElement>(".doc-delete").forEach((btn) =>
+      btn.addEventListener("click", async () => {
+        try {
+          await api.deleteDocument(btn.dataset.id as string);
+          toast("تم حذف المستند");
+          await loadDocuments();
+        } catch (error) { fail(error); }
+      }));
   } catch {
     if (generation === identityGeneration) {
       container.innerHTML = "<p class='empty'>تعذّر تحميل المستندات المتاحة لهذه الهوية حالياً.</p>";
@@ -621,18 +778,54 @@ $("#verify-chain").addEventListener("click", async () => {
   } catch (error) { fail(error); }
 });
 
+function renderBudgetBanner(budget: BudgetStatus): void {
+  const banner = $("#budget-banner");
+  const cap = Number(budget.cap_egp || 0);
+  if (cap <= 0) {
+    banner.hidden = true;
+    return;
+  }
+  const spent = Number(budget.spent_egp || 0);
+  const reserved = Number(budget.reserved_egp || 0);
+  const pct = budget.utilization_pct != null
+    ? Number(budget.utilization_pct)
+    : Math.round(((spent / cap) * 100) * 100) / 100;
+  const isBlocked = Boolean(budget.is_blocked) || spent + reserved >= cap;
+  const isWarning = Boolean(budget.warning) || pct >= 80;
+  const widthPct = Math.max(0, Math.min(100, pct));
+  banner.hidden = false;
+  banner.className = `budget-banner ${isBlocked ? "err" : isWarning ? "warn" : ""}`.trim();
+  const title = isBlocked
+    ? `تجاوز سقف الميزانية الشهرية (${num(pct, 1)}%) — أُوقفت الطلبات الجديدة مؤقتاً`
+    : isWarning
+      ? `تنبيه ميزانية: بلغ الاستهلاك الشهري ${num(pct, 1)}% من السقف المعتمد (عتبة 80%)`
+      : `حالة الميزانية الشهرية (${esc(budget.month ?? "—")}): ${num(pct, 1)}% مستخدم`;
+  banner.innerHTML = `
+    <div class="budget-banner-head">
+      <b>${title}</b>
+      <span class="mono">${egp(spent)} / ${egp(cap)} ج.م · محجوز: ${egp(reserved)} ج.م</span>
+    </div>
+    <div class="budget-bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.round(widthPct)}">
+      <div class="budget-bar-fill" style="width:${widthPct}%"></div>
+    </div>`;
+}
+
 async function loadKpi(): Promise<void> {
   try {
     const [health, budget, providers] = await Promise.all([
       api.health(), api.budget(), api.providers(),
     ]);
+    renderBudgetBanner(budget);
     const active = providers.filter((p) => p.status === "active").length;
+    const utilLabel = budget.utilization_pct != null ? `${num(budget.utilization_pct, 1)}%` : "بلا سقف";
     $("#kpi").innerHTML = `
       <div class="box"><small>المزوّدون النشطون</small><b>${active}</b></div>
       <div class="box"><small>الاستهلاك الشهري (ج.م)</small><b>${egp(budget.spent_egp)}</b></div>
-      <div class="box"><small>حالة السجل</small><b>سليم</b></div>
+      <div class="box"><small>المحجوز حالياً (ج.م)</small><b>${egp(budget.reserved_egp ?? 0)}</b></div>
+      <div class="box"><small>نسبة الاستخدام</small><b>${utilLabel}</b></div>
       <div class="box"><small>الإصدار</small><b>${esc(health.version)}</b></div>`;
   } catch (error) {
+    $("#budget-banner").hidden = true;
     const message = error instanceof Error ? error.message : "تعذّر تحميل مؤشرات الإدارة";
     $("#kpi").innerHTML = `<div class="box error">${esc(message)}</div>`;
   }
@@ -640,7 +833,7 @@ async function loadKpi(): Promise<void> {
 
 /* --------------------------------- بدء التشغيل --------------------------- */
 async function refreshAll(): Promise<void> {
-  await Promise.all([loadHitl(), loadDocuments()]);
+  await Promise.all([loadHitl(), loadDocuments(), loadConversations()]);
   renderSources([]);
 }
 chatLog.innerHTML = "";

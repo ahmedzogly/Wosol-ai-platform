@@ -446,12 +446,13 @@ def _apply_migrations(factory) -> None:
         Path(__file__).resolve().parent / "infra" / "migrations",
         Path(__file__).resolve().parents[1] / "infra" / "migrations",
     )
-    migration_dir = next((path for path in candidates if path.is_dir()), None)
+    migration_dir = next(
+        (path for path in candidates if path.is_dir() and any(path.glob("*.sql"))),
+        None,
+    )
     if migration_dir is None:
-        raise RuntimeError("required infra/migrations directory is missing")
+        raise RuntimeError("required infra/migrations directory with SQL files is missing")
     migrations = sorted(migration_dir.glob("*.sql"))
-    if not migrations:
-        raise RuntimeError("no PostgreSQL migrations found")
     with factory.transaction() as conn, conn.cursor() as cur:
         cur.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", ("wosol:schema:migrations",))
         for migration in migrations:
@@ -465,7 +466,7 @@ class PgBoot:
                  existing_tenant_id: str | None = None, create_tenant: bool = False) -> None:
         from db.connection import PoolFactory, ensure_tenant
         from db.audit_repo import AuditRepo
-        from db.repositories import AclPolicyRepo, HitlRepo, ProviderRepo
+        from db.repositories import AclPolicyRepo, ConversationRepo, HitlRepo, ProviderRepo
 
         self.dsn = dsn
         self.factory = PoolFactory(dsn, min_size=1, max_size=5)
@@ -488,6 +489,7 @@ class PgBoot:
         self.ledger = PgLedger(AuditRepo(self.factory))
         self.providers = ProviderRepo(self.factory)
         self.hitl = HitlRepo(self.factory)
+        self.conversations = ConversationRepo(self.factory)
         self.acl_policies = AclPolicyRepo(self.factory)
 
 

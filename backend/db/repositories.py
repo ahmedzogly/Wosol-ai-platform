@@ -857,3 +857,240 @@ class HitlRepo:
                 ORDER BY r.created_at ASC""")
             rows = cur.fetchall()
         return [self._row_to_request(r) for r in rows]
+
+
+# ===========================================================================
+# 4) المحادثات والرسائل (Agent 04 — WP-7)
+# ===========================================================================
+class ConversationRepo:
+    """Tenant + user isolated persistence over `conversations` and `messages`."""
+
+    def __init__(self, factory: ConnectionFactory) -> None:
+        self.f = factory
+
+    @staticmethod
+    def _parse_uuid(value: str | None) -> str | None:
+        if not value:
+            return None
+        try:
+            return str(uuid.UUID(str(value)))
+        except (ValueError, AttributeError, TypeError):
+            return None
+
+    @staticmethod
+    def _content_hash(content: str) -> str:
+        return hashlib.sha256((content or "").encode("utf-8")).hexdigest()
+
+    @staticmethod
+    def _ensure_user(cur, tenant_id: str, subject: str) -> str:
+        uid = _subject_uuid(tenant_id, subject)
+        cur.execute("""
+            INSERT INTO app_users (id, tenant_id, subject, roles)
+            VALUES (%s, %s, %s, '{}')
+            ON CONFLICT (tenant_id, subject) DO UPDATE SET subject = EXCLUDED.subject
+            RETURNING id""", (uid, tenant_id, subject))
+        return str(cur.fetchone()["id"])
+
+    def ensure_conversation(
+        self,
+        tenant_id: str,
+        user_subject: str,
+        *,
+        conversation_id: str | None = None,
+        title: str | None = None,
+    ) -> str:
+        """Create a new conversation or validate strict (tenant_id, user_id) ownership."""
+        clean_title = (title or "").strip()[:120] or None
+        with self.f.transaction() as conn, conn.cursor() as cur:
+            user_uid = self._ensure_user(cur, tenant_id, user_subject)
+            if conversation_id:
+                conv_uuid = self._parse_uuid(conversation_id)
+                if conv_uuid is None:
+                    raise LookupError("المحادثة غير موجودة أو غير مصرح بالوصول إليها.")
+                cur.execute("""
+                    SELECT id FROM conversations
+                     WHERE id = %s AND tenant_id = %s AND user_id = %s""",
+                    (conv_uuid, tenant_id, user_uid))
+                if cur.fetchone() is None:
+                    raise LookupError("المحادثة غير موجودة أو غير مصرح بالوصول إليها.")
+                return conv_uuid
+            cur.execute("""
+                INSERT INTO conversations (tenant_id, user_id, title)
+                VALUES (%s, %s, %s)
+                RETURNING id""", (tenant_id, user_uid, clean_title))
+            return str(cur.fetchone()["id"])
+
+    def append_message(
+        self,
+        conversation_id: str,
+        tenant_id: str,
+        user_subject: str,
+        *,
+        role: str,
+        content: str,
+        citations: Sequence[dict[str, Any]] = (),
+        tool_calls: Sequence[dict[str, Any]] = (),
+        model_used: str | None = None,
+        provider_id: str | None = None,
+        cost_egp: float = 0.0,
+        latency_ms: int | None = None,
+    ) -> dict[str, Any]:
+        if role not in ("user", "assistant", "tool", "system"):
+            raise ValueError(f"unsupported message role: {role!r}")
+        conv_uuid = self._parse_uuid(conversation_id)
+        if conv_uuid is None:
+            raise LookupError("المحادثة غير موجودة أو غير مصرح بالوصول إليها.")
+        digest = self._content_hash(content)
+        with self.f.transaction() as conn, conn.cursor() as cur:
+            user_uid = self._ensure_user(cur, tenant_id, user_subject)
+            cur.execute("""
+                SELECT id, title FROM conversations
+                 WHERE id = %s AND tenant_id = %s AND user_id = %s
+                 FOR UPDATE""", (conv_uuid, tenant_id, user_uid))
+            conv = cur.fetchone()
+            if conv is None:
+                raise LookupError("المحادثة غير موجودة أو غير مصرح بالوصول إليها.")
+            valid_provider_id = None
+            parsed_pid = self._parse_uuid(provider_id)
+            if parsed_pid is not None:
+                cur.execute("SELECT id FROM llm_providers WHERE id = %s", (parsed_pid,))
+                if cur.fetchone() is not None:
+                    valid_provider_id = parsed_pid
+            cur.execute("""
+                INSERT INTO messages (
+                    conversation_id, role, content, citations, tool_calls,
+                    model_used, provider_id, cost_egp, latency_ms, content_sha256
+                )
+                VALUES (%s, %s::message_role, %s, %s::jsonb, %s::jsonb,
+                        %s, %s, %s, %s, %s)
+                RETURNING id, conversation_id, seq, role, content, citations,
+                          tool_calls, model_used, provider_id, cost_egp,
+                          latency_ms, content_sha256, created_at""",
+                (
+                    conv_uuid, role, content,
+                    json.dumps(list(citations), ensure_ascii=False),
+                    json.dumps(list(tool_calls), ensure_ascii=False),
+                    model_used, valid_provider_id,
+                    float(cost_egp or 0.0),
+                    None if latency_ms is None else int(latency_ms),
+                    digest,
+                ))
+            row = cur.fetchone()
+            new_title = conv["title"]
+            if not new_title and role == "user":
+                new_title = content.strip()[:120] or "محادثة"
+            cur.execute("""
+                UPDATE conversations
+                   SET updated_at = now(), title = %s
+                 WHERE id = %s""", (new_title, conv_uuid))
+        return self._format_message(row)
+
+    @classmethod
+    def _format_message(cls, row: dict[str, Any]) -> dict[str, Any]:
+        content = str(row["content"] or "")
+        return {
+            "id": str(row["id"]),
+            "conversation_id": str(row["conversation_id"]),
+            "seq": int(row["seq"]) if row.get("seq") is not None else 0,
+            "role": str(row["role"]),
+            "content": content,
+            "citations": list(row.get("citations") or []),
+            "tool_calls": list(row.get("tool_calls") or []),
+            "model_used": row.get("model_used"),
+            "provider_id": str(row["provider_id"]) if row.get("provider_id") else None,
+            "cost_egp": float(row.get("cost_egp") or 0.0),
+            "latency_ms": row.get("latency_ms"),
+            "content_sha256": row.get("content_sha256") or cls._content_hash(content),
+            "created_at": row["created_at"].isoformat() if row.get("created_at") else None,
+        }
+
+    def list_conversations(
+        self,
+        tenant_id: str,
+        user_subject: str,
+        *,
+        limit: int = 50,
+    ) -> list[dict[str, Any]]:
+        safe_limit = max(1, min(int(limit), 200))
+        with self.f.connection() as conn, conn.cursor() as cur:
+            cur.execute("""
+                SELECT c.id, c.title, c.created_at, c.updated_at,
+                       COUNT(m.id)::int AS message_count,
+                       COALESCE(SUM(CASE WHEN m.role = 'assistant' THEN m.cost_egp ELSE 0 END), 0) AS total_cost_egp
+                  FROM conversations c
+                  JOIN app_users u ON u.id = c.user_id
+                  LEFT JOIN messages m ON m.conversation_id = c.id
+                 WHERE c.tenant_id = %s AND u.tenant_id = %s AND u.subject = %s
+                 GROUP BY c.id
+                 ORDER BY c.updated_at DESC, c.created_at DESC
+                 LIMIT %s""", (tenant_id, tenant_id, user_subject, safe_limit))
+            rows = cur.fetchall()
+        return [{
+            "id": str(r["id"]),
+            "title": r["title"] or "محادثة بدون عنوان",
+            "message_count": int(r["message_count"] or 0),
+            "total_cost_egp": float(r["total_cost_egp"] or 0.0),
+            "created_at": r["created_at"].isoformat() if r.get("created_at") else None,
+            "updated_at": r["updated_at"].isoformat() if r.get("updated_at") else None,
+        } for r in rows]
+
+    def get_conversation(
+        self,
+        conversation_id: str,
+        tenant_id: str,
+        user_subject: str,
+    ) -> dict[str, Any] | None:
+        conv_uuid = self._parse_uuid(conversation_id)
+        if conv_uuid is None:
+            return None
+        with self.f.connection() as conn, conn.cursor() as cur:
+            cur.execute("""
+                SELECT c.id, c.title, c.created_at, c.updated_at
+                  FROM conversations c
+                  JOIN app_users u ON u.id = c.user_id
+                 WHERE c.id = %s AND c.tenant_id = %s
+                   AND u.tenant_id = %s AND u.subject = %s""",
+                (conv_uuid, tenant_id, tenant_id, user_subject))
+            conv = cur.fetchone()
+            if conv is None:
+                return None
+            cur.execute("""
+                SELECT id, conversation_id, seq, role, content, citations,
+                       tool_calls, model_used, provider_id, cost_egp,
+                       latency_ms, content_sha256, created_at
+                  FROM messages
+                 WHERE conversation_id = %s
+                 ORDER BY seq ASC, created_at ASC, id ASC""", (conv_uuid,))
+            messages = [self._format_message(r) for r in cur.fetchall()]
+        total_cost = sum(m["cost_egp"] for m in messages if m["role"] == "assistant")
+        return {
+            "id": str(conv["id"]),
+            "title": conv["title"] or "محادثة بدون عنوان",
+            "total_cost_egp": float(total_cost),
+            "created_at": conv["created_at"].isoformat() if conv.get("created_at") else None,
+            "updated_at": conv["updated_at"].isoformat() if conv.get("updated_at") else None,
+            "messages": messages,
+        }
+
+    def get_message(
+        self,
+        message_id: str,
+        tenant_id: str,
+        user_subject: str,
+    ) -> dict[str, Any] | None:
+        msg_uuid = self._parse_uuid(message_id)
+        if msg_uuid is None:
+            return None
+        with self.f.connection() as conn, conn.cursor() as cur:
+            cur.execute("""
+                SELECT m.id, m.conversation_id, m.seq, m.role, m.content, m.citations,
+                       m.tool_calls, m.model_used, m.provider_id, m.cost_egp,
+                       m.latency_ms, m.content_sha256, m.created_at
+                  FROM messages m
+                  JOIN conversations c ON c.id = m.conversation_id
+                  JOIN app_users u ON u.id = c.user_id
+                 WHERE m.id = %s AND c.tenant_id = %s
+                   AND u.tenant_id = %s AND u.subject = %s""",
+                (msg_uuid, tenant_id, tenant_id, user_subject))
+            row = cur.fetchone()
+        return self._format_message(row) if row else None

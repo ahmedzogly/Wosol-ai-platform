@@ -38,6 +38,8 @@ x-api-env: &api-env
   OCR_LOCAL_URL: ${OCR_LOCAL_URL:-}
   OCR_MIN_CONFIDENCE: ${OCR_MIN_CONFIDENCE:-0.75}
   RERANK_LOCAL_URL: ${RERANK_LOCAL_URL:-}
+  REQUIRE_EXPORT_HITL: ${REQUIRE_EXPORT_HITL:-}
+  ENABLE_LLM_PLANNER: ${ENABLE_LLM_PLANNER:-false}
 
 services:
   postgres:
@@ -58,6 +60,7 @@ services:
       - ./infra/migrations/005_budget_reservations.sql:/docker-entrypoint-initdb.d/06_migration_005.sql:ro
       - ./infra/migrations/006_model_routes_and_hitl.sql:/docker-entrypoint-initdb.d/07_migration_006.sql:ro
       - ./infra/migrations/007_ocr_and_retrieval_meta.sql:/docker-entrypoint-initdb.d/08_migration_007.sql:ro
+      - ./infra/migrations/008_conversations_messages_meta.sql:/docker-entrypoint-initdb.d/09_migration_008.sql:ro
     healthcheck:
       <<: *hc
       test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U ${POSTGRES_USER:-sovereign_app} -d ${POSTGRES_DB:-sovereign}"]

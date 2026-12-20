@@ -44,6 +44,15 @@
       <nav class="sidenav" aria-label="أقسام مساحة العمل">
         <button class="active" data-pane="chat">المحادثة</button>
         <button data-pane="docs">المستندات</button>
+        <div class="history-panel" id="conversations-panel">
+          <div class="history-head">
+            <span>تاريخ المحادثات</span>
+            <button type="button" class="link" id="new-chat">جديدة</button>
+          </div>
+          <div id="conversations-list" class="history-list" aria-live="polite">
+            <p class="empty">لا توجد محادثات بعد.</p>
+          </div>
+        </div>
       </nav>
 
       <div class="workspace">
@@ -51,6 +60,7 @@
         <div class="card" id="pane-chat">
           <div class="card-head">
             <h2>المحادثة</h2>
+            <span id="stream-status" class="chip stream-status" role="status" aria-live="polite">جاهز</span>
           </div>
           <div class="chat-log" id="chat-log" aria-live="polite"></div>
 
@@ -110,6 +120,7 @@
 
     <!-- =========================== لوحة الإدارة =========================== -->
     <section id="view-admin" hidden>
+      <div id="budget-banner" class="budget-banner" role="alert" aria-live="polite" hidden></div>
       <div class="kpi" id="kpi"></div>
 
       <div class="card">

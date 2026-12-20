@@ -18,8 +18,33 @@ export interface SearchHit {
 }
 export interface IndexedDocument {
   id: string; filename: string; mime_type: string; pages: number | null;
-  status: string; chunks: number; departments: string[];
+  status: string; error?: string | null; chunks: number; departments: string[];
   effective_date: string | null; lifecycle: string;
+  ocr_used?: boolean; ocr_confidence?: number | null; ocr_engine?: string | null;
+  warnings?: string[];
+}
+export interface ConversationSummary {
+  id: string; title: string; message_count: number; total_cost_egp: number;
+  created_at: string | null; updated_at: string | null;
+}
+export interface StoredMessage {
+  id: string; conversation_id: string; seq: number;
+  role: "user" | "assistant" | "tool" | "system";
+  content: string; citations: SearchHit[];
+  tool_calls: Record<string, unknown>[];
+  model_used: string | null; cost_egp: number;
+  latency_ms: number | null; content_sha256: string;
+  created_at: string | null;
+}
+export interface ConversationDetail {
+  id: string; title: string; total_cost_egp: number;
+  created_at: string | null; updated_at: string | null;
+  messages: StoredMessage[];
+}
+export interface BudgetStatus {
+  month?: string; spent_egp: number; reserved_egp?: number;
+  cap_egp: number; remaining_egp: number | null;
+  utilization_pct?: number | null; warning?: boolean; is_blocked?: boolean;
 }
 export interface AuditEntry {
   seq: number; action: string; tenant_id: string | null; model_name: string | null;
@@ -44,6 +69,10 @@ async function responseError(response: Response, fallback: string): Promise<stri
 export interface ChatDone {
   answer: string; citations: number; numeric_verified: boolean;
   cost_egp: number; provider: string | null;
+  model_used?: string | null;
+  conversation_id?: string | null;
+  message_id?: string | null;
+  content_sha256?: string | null;
 }
 export interface Role { id: string; label: string }
 
@@ -51,7 +80,8 @@ export const ROLES: Role[] = [
   { id: "hr-admin", label: "موارد بشرية (مدير قسم)" },
   { id: "fin-user", label: "مالية (مدير قسم)" },
   { id: "legal-user", label: "قانوني" },
-  { id: "auditor", label: "مدير النظام / مراجع" },
+  { id: "tenant-admin", label: "مدير النظام (tenant_admin)" },
+  { id: "auditor", label: "مراجع الامتثال (auditor)" },
 ];
 
 let currentRole = "";
@@ -116,13 +146,16 @@ export const api = {
     message: string,
     onEvent: (event: string, data: Record<string, unknown>) => void,
     signal?: AbortSignal,
+    conversationId?: string | null,
   ): Promise<void> {
     const headers = new Headers({ "Content-Type": "application/json" });
     applyAuthHeaders(headers);
+    const payload: Record<string, unknown> = { message };
+    if (conversationId) payload.conversation_id = conversationId;
     const response = await fetch(`${BASE}/v1/chat/stream`, {
       method: "POST",
       headers,
-      body: JSON.stringify({ message }),
+      body: JSON.stringify(payload),
       signal,
     });
     if (!response.ok || !response.body) {
@@ -150,6 +183,11 @@ export const api = {
     }
   },
 
+  conversations: (limit = 50) =>
+    request<ConversationSummary[]>(`/v1/conversations?limit=${limit}`),
+  conversation: (id: string) =>
+    request<ConversationDetail>(`/v1/conversations/${encodeURIComponent(id)}`),
+
   providers: () => request<Provider[]>("/v1/admin/providers"),
   routes: () => request<ModelRoute[]>("/v1/admin/routes"),
   createProvider: (body: Record<string, unknown>) =>
@@ -166,7 +204,7 @@ export const api = {
   audit: (limit = 50) => request<AuditEntry[]>(`/v1/audit/entries?limit=${limit}`),
   verifyChain: () =>
     request<{ valid: boolean; entries_checked: number; first_broken_seq: number | null }>("/v1/audit/verify"),
-  budget: () => request<{ spent_egp: number; cap_egp: number; remaining_egp: number | null }>("/v1/admin/budget"),
+  budget: () => request<BudgetStatus>("/v1/admin/budget"),
 
   hitlCreate: (tool: string, reason: string) =>
     request<HitlRequest>("/v1/hitl/requests", { method: "POST", body: JSON.stringify({ tool, reason, arguments: {} }) }),
@@ -178,6 +216,16 @@ export const api = {
 
   documents: () => request<IndexedDocument[]>("/v1/documents"),
 
+  supersedeDocument: (id: string) =>
+    request<{ document_id: string; lifecycle: string }>(
+      `/v1/documents/${encodeURIComponent(id)}/supersede`, { method: "POST" }),
+  reindexDocument: (id: string) =>
+    request<{ document_id: string; status: string; chunks: number }>(
+      `/v1/documents/${encodeURIComponent(id)}/reindex`, { method: "POST" }),
+  deleteDocument: (id: string) =>
+    request<{ document_id: string; deleted: boolean }>(
+      `/v1/documents/${encodeURIComponent(id)}`, { method: "DELETE" }),
+
   uploadDocument: async (file: File, departments: string[], effectiveDate: string) => {
     const form = new FormData();
     form.append("file", file);
@@ -185,25 +233,28 @@ export const api = {
     if (effectiveDate) form.append("effective_date", effectiveDate);
     form.append("status", "active");
     return request<{ document_id: string; filename: string; chunks: number;
-      departments: string[]; acl_tags: string[] }>("/v1/documents",
+      departments: string[]; acl_tags: string[];
+      ocr_used?: boolean; ocr_confidence?: number | null; warnings?: string[] }>("/v1/documents",
       { method: "POST", body: form });
   },
 
   exportReport: async (
     format: "xlsx" | "pdf", title: string, answer: string,
-    sources: SearchHit[], costEgp: number,
+    sources: SearchHit[], costEgp: number, messageId?: string | null,
   ) => {
     const headers = new Headers({ "Content-Type": "application/json" });
     applyAuthHeaders(headers);
+    const body: Record<string, unknown> = {
+      format, title, answer, cost_egp: costEgp,
+      columns: ["#", "المستند", "الصفحة", "المقطع"],
+      rows: sources.map((s, i) => [i + 1, s.filename, s.page ?? "", s.snippet]),
+      sources: sources.map((s) => ({ filename: s.filename, page: s.page, snippet: s.snippet, score: s.score })),
+    };
+    if (messageId) body.message_id = messageId;
     const response = await fetch(`${BASE}/v1/export`, {
       method: "POST",
       headers,
-      body: JSON.stringify({
-        format, title, answer, cost_egp: costEgp,
-        columns: ["#", "المستند", "الصفحة", "المقطع"],
-        rows: sources.map((s, i) => [i + 1, s.filename, s.page ?? "", s.snippet]),
-        sources: sources.map((s) => ({ filename: s.filename, page: s.page, snippet: s.snippet, score: s.score })),
-      }),
+      body: JSON.stringify(body),
     });
     if (!response.ok) {
       throw new ApiError(response.status, await responseError(response, `تعذّر توليد الملف (${response.status})`));

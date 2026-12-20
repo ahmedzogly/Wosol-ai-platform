@@ -92,17 +92,20 @@ class AclFilter:
 def derive_tags(ctx: AclContext, policies: Iterable[ACLPolicy]) -> list[str]:
     """يحسب الوسوم المسموحة للمستخدم — تقاطع الأدوار مع السياسات.
 
+    * دور `auditor` المستقل يُحظر تماماً من استرجاع/قراءة أي نصوص أو مقاطع (Fail-Closed).
     * deny_roles يفوز دائماً على allow_roles.
     * الإدارة (dept_id) تحصل على وسوم سياساتها + وسوم مستوى المستأجر (dept_id=NULL).
-    * tenant_admin/auditor غير المقيّدين بإدارة يحصلون على كل الوسوم (بما فيها public).
+    * tenant_admin غير المقيّد بإدارة يحصل على كل الوسوم (بما فيها public).
     """
     policies = list(policies)
     role_set = set(ctx.roles)
-    unrestricted_admin = ctx.dept_id is None and bool(role_set & {"tenant_admin", "auditor"})
+    if "auditor" in role_set and not (role_set - {"auditor"}):
+        return []
+    unrestricted_admin = ctx.dept_id is None and ("tenant_admin" in role_set)
     tags: set[str] = {PUBLIC_TAG}
 
     for p in policies:
-        if set(p.deny_roles) & set(ctx.roles):
+        if set(p.deny_roles) & role_set:
             continue
         role_ok = unrestricted_admin or not p.allow_roles or bool(set(p.allow_roles) & role_set)
         if not role_ok:

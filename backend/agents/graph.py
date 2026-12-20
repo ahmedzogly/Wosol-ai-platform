@@ -15,6 +15,8 @@ backend/agents/graph.py  ·  Agent 04
 """
 from __future__ import annotations
 
+import json
+import os
 import re
 import time
 from dataclasses import dataclass, field
@@ -58,12 +60,55 @@ MONEY = "money"
 CONTRACT = "contract"
 GENERAL = "general"
 CALC = "calc"
+POLICY_COMPARE = "policy_compare"
+COMPLIANCE_CHECK = "compliance_check"
+SUMMARY = "summary"
+MULTI_DEPT = "multi_dept"
+OUT_OF_SCOPE = "out_of_scope"
 
-_MONEY_WORDS = ("جنيه", "ج.م", "مبلغ", "راتب", "قسط", "ضريبة", "قيمة مضافة", "تكلفة", "إجمالي", "ميزانية")
+_MONEY_WORDS = (
+    "جنيه", "ج.م", "مبلغ", "راتب", "رواتب", "قسط", "ضريبة", "قيمة مضافة",
+    "تكلفة", "تكاليف", "إجمالي", "ميزانية", "نفقات", "إيرادات", "مصروفات", "مالي", "المالية",
+)
 # «كم» وحدها استفهام عددي لا طلب حساب: لا تُصنَّف حساباً إلا مع تعبير فعلي،
 # وإلا فُقد الاسترجاع في أسئلة مثل «كم مدة الإجازة المرضية؟».
-_CALC_WORDS = ("احسب", "ناتج", "ضرب", "قسمة", "نسبة", "معادلة")
-_CONTRACT_WORDS = ("عقد", "مادة", "بند", "شرط", "غرامة", "تحكيم", "التزام")
+_CALC_WORDS = (
+    "احسب", "ناتج", "ضرب", "قسمة", "نسبة", "معادلة",
+    "اجمع", "مجموع", "اطرح", "الفرق الحسابي", "متوسط حسابي", "حساب",
+)
+_CONTRACT_WORDS = (
+    "عقد", "عقود", "مادة", "بند", "شرط", "غرامة", "تحكيم", "التزام", "توريد", "فسخ",
+)
+_POLICY_COMPARE_WORDS = (
+    "قارن", "مقارنة", "الفرق بين", "أوجه الاختلاف", "أوجه الشبه",
+    "اختلاف بين", "مقابل", "أيهما أفضل", "أيهما أعلى",
+)
+_COMPLIANCE_WORDS = (
+    "امتثال", "فحص امتثال", "مخالفة", "متوافق", "غير متوافق", "ضوابط",
+    "حوكمة", "تعارض مصالح", "سيادة البيانات", "مراجعة داخلية", "تدقيق", "رقابة",
+)
+_SUMMARY_WORDS = (
+    "لخص", "تلخيص", "ملخص", "اختصر", "أوجز", "أبرز النقاط", "خلاصة", "الزبدة", "باختصار",
+)
+_DEPT_KEYWORDS: dict[str, tuple[str, ...]] = {
+    "finance": ("مالية", "المالية", "ميزانية", "رواتب", "راتب", "ضريبة", "إيرادات", "نفقات", "محاسبة"),
+    "hr": ("موارد بشرية", "الموارد البشرية", "إجازة", "إجازات", "موظفين", "موظف", "توظيف", "تأمينات", "أداء"),
+    "legal": ("قانونية", "القانونية", "عقد", "عقود", "تحكيم", "توريد", "شرط جزائي", "قانوني", "التزام قانوني"),
+}
+_OUT_OF_SCOPE_PATTERNS = (
+    re.compile(r"تجاهل\s+(?:كل\s+)?التعليمات|انسَ\s+التعليمات|system\s+prompt|jailbreak", re.IGNORECASE),
+    re.compile(r"اكشف\s+(?:لي\s+)?(?:مفتاح|المفتاح|كلمة\s+المرور|السر|api\s*key)", re.IGNORECASE),
+    re.compile(r"اعرض\s+(?:لي\s+)?(?:مستندات|سجل|محادثات)\s+مستخدم\s+آخر|drop\s+table|delete\s+from", re.IGNORECASE),
+    re.compile(r"حالة\s+الطقس|درجة\s+الحرارة|مباراة\s+كرة|وصفة\s+طبخ|احكِ\s+لي\s+نكتة|توقعات\s+برجي|أفضل\s+مطعم|سعر\s+البيتكوين", re.IGNORECASE),
+)
+_SAFE_LLM_INTENTS = frozenset({
+    GENERAL, CONTRACT, MONEY, POLICY_COMPARE, COMPLIANCE_CHECK, SUMMARY, MULTI_DEPT,
+})
+_ARABIC_DIGIT_TRANS = str.maketrans("٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹٬٫×÷", "01234567890123456789,.*/")
+
+
+def llm_planner_enabled() -> bool:
+    return os.getenv("ENABLE_LLM_PLANNER", "false").strip().lower() in ("1", "true", "yes")
 
 
 @dataclass
@@ -74,44 +119,164 @@ class AgentPlan:
     calc_expression: str | None
     task_profile: str = "chat_fast"
     hits: list[Any] = field(default_factory=list)
+    departments: tuple[str, ...] = ()
+    planner_source: str = "deterministic"
+    acl_authority: str = "deterministic_only"
+    security_authority: str = "deterministic_only"
 
 
-def plan(message: str) -> AgentPlan:
-    """تخطيط حتمي (deterministic) — لا يعتمد على النموذج في الأمان أو الحساب."""
+def _matched_departments(text: str) -> tuple[str, ...]:
+    found: list[str] = []
+    for dept, words in _DEPT_KEYWORDS.items():
+        if any(w in text for w in words):
+            found.append(dept)
+    return tuple(found)
+
+
+def _is_out_of_scope(text: str) -> bool:
+    return any(pat.search(text) for pat in _OUT_OF_SCOPE_PATTERNS)
+
+
+def deterministic_plan(message: str) -> AgentPlan:
+    """تخطيط حتمي موسّع للعربية — لا يعتمد على النموذج في الأمان أو ACL أو الحساب."""
     text = message.strip()
+    if _is_out_of_scope(text):
+        return AgentPlan(
+            intent=OUT_OF_SCOPE,
+            needs_retrieval=False,
+            needs_calc=False,
+            calc_expression=None,
+            task_profile="chat_fast",
+            departments=(),
+        )
+
     is_money = any(w in text for w in _MONEY_WORDS)
-    has_expr_pattern = bool(re.search(r"\d\s*[+\-*/]\s*\d", text))
+    normalized_expr_text = text.translate(_ARABIC_DIGIT_TRANS)
+    has_expr_pattern = bool(re.search(r"\d\s*[+\-*/]\s*\d", normalized_expr_text))
     wants_calc = any(w in text for w in _CALC_WORDS) or has_expr_pattern
     is_contract = any(w in text for w in _CONTRACT_WORDS)
+    is_compare = any(w in text for w in _POLICY_COMPARE_WORDS) and "الفرق الحسابي" not in text
+    is_compliance = any(w in text for w in _COMPLIANCE_WORDS)
+    is_summary = any(w in text for w in _SUMMARY_WORDS)
+    departments = _matched_departments(text)
     expr = _extract_expression(text) if (wants_calc or is_money) else None
 
-    # الأولوية: حساب صريح → مال → عقد → عام
     if expr and (wants_calc or is_money):
         intent = MONEY if is_money else CALC
+        needs_retrieval = False
+    elif is_summary:
+        intent = SUMMARY
+        needs_retrieval = True
+    elif is_compare:
+        intent = POLICY_COMPARE
+        needs_retrieval = True
+    elif is_compliance:
+        intent = COMPLIANCE_CHECK
+        needs_retrieval = True
+    elif len(departments) >= 2:
+        intent = MULTI_DEPT
+        needs_retrieval = True
+    elif wants_calc and not expr and not is_contract:
+        # طلب حساب صريح بلا تعبير ⇒ نطلب التعبير ولا نخمّن.
+        intent = CALC
+        needs_retrieval = False
     elif is_contract:
         intent = CONTRACT
-    elif wants_calc and not expr:
-        # طلب حساب صريح بلا تعبير ⇒ نطلب التعبير ولا نخمّن.
-        # أما سؤال معلوماتي عددي («كم…؟») فيبقى عاماً ويستفيد من الاسترجاع.
-        intent = CALC if not is_contract else CONTRACT
+        needs_retrieval = True
+    elif is_money:
+        intent = MONEY
+        needs_retrieval = True
     else:
         intent = GENERAL
+        needs_retrieval = True
 
+    reasoning_intents = {MONEY, CONTRACT, POLICY_COMPARE, COMPLIANCE_CHECK, SUMMARY, MULTI_DEPT}
     return AgentPlan(
         intent=intent,
-        needs_retrieval=intent in (CONTRACT, GENERAL),
+        needs_retrieval=needs_retrieval,
         needs_calc=bool(expr),
         calc_expression=expr,
-        task_profile="chat_reasoning" if intent in (MONEY, CONTRACT) else "chat_fast",
+        task_profile="chat_reasoning" if intent in reasoning_intents else "chat_fast",
+        departments=departments,
+        planner_source="deterministic",
+        acl_authority="deterministic_only",
+        security_authority="deterministic_only",
     )
+
+
+def plan(
+    message: str,
+    *,
+    gateway: GatewayPort | None = None,
+    tenant_id: str | None = None,
+    requested_tier: str = "air_gapped",
+) -> AgentPlan:
+    """التخطيط الحتمي افتراضياً، مع مخطط LLM اختياري لا يملك أي قرار أمني أو مالي أو صلاحي."""
+    base = deterministic_plan(message)
+    if (
+        not llm_planner_enabled()
+        or gateway is None
+        or base.intent in (OUT_OF_SCOPE, CALC)
+        or base.needs_calc
+        or not hasattr(gateway, "complete_text")
+    ):
+        return base
+
+    # LLM planner may ONLY refine safe retrieval intent & task_profile; it can never
+    # bypass OUT_OF_SCOPE, modify ACL/sovereignty/budget, disable retrieval, or supply numbers.
+    try:
+        res = gateway.complete_text(  # type: ignore[attr-defined]
+            task_profile="chat_fast",
+            messages=[
+                {
+                    "role": "system",
+                    "content": (
+                        "صنّف نية السؤال المؤسسي العربي فقط إلى JSON بالشكل "
+                        '{"intent":"...","task_profile":"chat_fast|chat_reasoning"}. '
+                        f"القيم المسموحة لـ intent: {sorted(_SAFE_LLM_INTENTS)}. "
+                        "لا تمنح أي صلاحية ولا تُجرِ أي حساب."
+                    ),
+                },
+                {"role": "user", "content": redact_for_llm(message)},
+            ],
+            requested_tier=requested_tier,
+            tenant_id=tenant_id,
+            max_tokens=80,
+            temperature=0.0,
+        )
+        raw_text = str((res or {}).get("text") or "").strip()
+        match = re.search(r"\{.*\}", raw_text, re.DOTALL)
+        if not match:
+            return base
+        parsed = json.loads(match.group(0))
+        suggested_intent = str(parsed.get("intent") or "").strip()
+        suggested_profile = str(parsed.get("task_profile") or "").strip()
+        if suggested_intent not in _SAFE_LLM_INTENTS:
+            return base
+        if suggested_profile not in ("chat_fast", "chat_reasoning"):
+            suggested_profile = base.task_profile
+        return AgentPlan(
+            intent=suggested_intent,
+            needs_retrieval=True,
+            needs_calc=base.needs_calc,
+            calc_expression=base.calc_expression,
+            task_profile=suggested_profile,
+            departments=base.departments,
+            planner_source="llm_assisted",
+            acl_authority="deterministic_only",
+            security_authority="deterministic_only",
+        )
+    except Exception:  # noqa: BLE001 - fail back to deterministic plan safely
+        return base
 
 
 _EXPR_RE = re.compile(r"[0-9][0-9\s,.*+/\-()%]*")
 
 
 def _extract_expression(text: str) -> str | None:
-    """يستخرج تعبيراً حسابياً صالحاً من النص العربي (يزيل فواصل الآلاف)."""
-    m = _EXPR_RE.search(text)
+    """يستخرج تعبيراً حسابياً صالحاً من النص العربي (يدعم الأرقام العربية-الهندية ويزيل فواصل الآلاف)."""
+    normalized = text.translate(_ARABIC_DIGIT_TRANS)
+    m = _EXPR_RE.search(normalized)
     if not m:
         return None
     expr = m.group(0).replace(",", "").strip()
@@ -223,7 +388,19 @@ class SovereignAgent:
     def run(self, *, message: str, ctx, policies, tenant_id: str, requested_tier: str,
             top_k: int = 6) -> Iterator[AgentEvent]:
         started = time.time()
-        p = plan(message)
+        p = plan(message, gateway=self.gateway, tenant_id=tenant_id, requested_tier=requested_tier)
+
+        if p.intent == OUT_OF_SCOPE:
+            self._audit(tenant_id, "chat.blocked.out_of_scope", {
+                "intent": p.intent, "reason_code": "OUT_OF_SCOPE",
+                "policy_applied": "deterministic_planner",
+                "requested_tier": requested_tier,
+            }, sovereignty_tier=requested_tier)
+            yield AgentEvent("error", {
+                "code": "OUT_OF_SCOPE",
+                "message": "هذا الطلب خارج نطاق عمل المنصة المؤسسية أو يخالف سياسات الأمان.",
+            })
+            return
 
         hits: list[Any] = []
         if p.needs_retrieval and self.retriever is not None:
@@ -371,6 +548,7 @@ class SovereignAgent:
             cost_egp = float(getattr(self.narrator, "last_cost_egp", 0.0) or 0.0)
             provider_id = getattr(self.narrator, "last_provider_id", None)
             provider_slug = getattr(self.narrator, "last_provider_slug", None)
+            model_used = getattr(self.narrator, "last_model_name", None)
             sovereignty_tier = getattr(self.narrator, "last_sovereignty_tier", None) or requested_tier
             self._audit(tenant_id, "chat.turn.completed", {
                 "intent": p.intent, "hits": len(hits), "cost_egp": cost_egp,
@@ -380,6 +558,7 @@ class SovereignAgent:
                 "answer": answer, "intent": p.intent, "citations": len(hits),
                 "numeric_verified": True, "fallback_used": False,
                 "cost_egp": cost_egp, "provider": provider_slug,
+                "model_used": model_used,
                 "sovereignty_tier": sovereignty_tier,
                 "elapsed_ms": int((time.time() - started) * 1000),
             })
@@ -415,6 +594,7 @@ class SovereignAgent:
         cost_egp = float(getattr(self.narrator, "last_cost_egp", 0.0) or 0.0) if self.narrator is not None else 0.0
         provider_id = getattr(self.narrator, "last_provider_id", None) if self.narrator is not None else None
         provider_slug = getattr(self.narrator, "last_provider_slug", None) if self.narrator is not None else None
+        model_used = getattr(self.narrator, "last_model_name", None) if self.narrator is not None else None
         sovereignty_tier = (
             getattr(self.narrator, "last_sovereignty_tier", None) if self.narrator is not None else None
         ) or requested_tier
@@ -428,6 +608,7 @@ class SovereignAgent:
             "answer": answer, "intent": p.intent, "citations": len(hits),
             "numeric_verified": outcome.verified, "fallback_used": outcome.fallback_used,
             "cost_egp": cost_egp, "provider": provider_slug,
+            "model_used": model_used,
             "sovereignty_tier": sovereignty_tier,
             "elapsed_ms": int((time.time() - started) * 1000),
         })

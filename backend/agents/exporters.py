@@ -48,6 +48,8 @@ class ExportBundle:
     audit_hash: str | None = None
     cost_egp: float = 0.0
     generated_at: _dt.datetime = field(default_factory=_dt.datetime.utcnow)
+    message_id: str | None = None
+    content_sha256: str | None = None
 
 
 def _font_path() -> str | None:
@@ -178,6 +180,10 @@ def to_xlsx(bundle: ExportBundle) -> bytes:
         ("تكلفة الاستعلام (ج.م)", _format_cost_egp(bundle.cost_egp)),
         ("الإجابة", bundle.answer),
     ]
+    if bundle.message_id:
+        rows.append(("معرّف الرسالة", bundle.message_id))
+    if bundle.content_sha256:
+        rows.append(("بصمة المحتوى (SHA-256)", bundle.content_sha256))
     for i, (k, v) in enumerate(rows, start=1):
         meta.cell(row=i, column=1, value=k).font = Font(bold=True)
         cell = meta.cell(row=i, column=2, value=v)
@@ -213,6 +219,10 @@ def _html(bundle: ExportBundle) -> str:
     ) or "<li>لا مصادر مرافقة</li>"
     stamp = (f"سجل التدقيق: #{bundle.audit_seq} · {bundle.audit_hash[:24]}…"
              if bundle.audit_hash else "ختم التدقيق: غير متاح")
+    if bundle.message_id:
+        stamp += f" · رسالة: {bundle.message_id}"
+    if bundle.content_sha256:
+        stamp += f" · SHA-256: {bundle.content_sha256[:24]}…"
     return f"""<!doctype html><html dir="rtl" lang="ar"><head><meta charset="utf-8">
 <style>
 {font_face}
@@ -300,9 +310,15 @@ def export(bundle: ExportBundle, fmt: str, *, audit=None) -> tuple[bytes, str, s
     if audit is not None:
         from audit.hash_chain import payload_digest
 
+        digest_payload: dict[str, Any] = {
+            "fmt": fmt, "bytes": len(data), "audit_seq": bundle.audit_seq,
+        }
+        if bundle.message_id:
+            digest_payload["message_id"] = bundle.message_id
+        if bundle.content_sha256:
+            digest_payload["content_sha256"] = bundle.content_sha256
         audit.append(action=f"export.{ext}", tenant_id=bundle.tenant_id,
                      user_id=bundle.generated_by,
-                     payload_digest=payload_digest({"fmt": fmt, "bytes": len(data),
-                                                    "audit_seq": bundle.audit_seq}))
+                     payload_digest=payload_digest(digest_payload))
     stamp = bundle.generated_at.strftime("%Y%m%d-%H%M%S")
     return data, mime, f"تقرير-{stamp}.{ext}"

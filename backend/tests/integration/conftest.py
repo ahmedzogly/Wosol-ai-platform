@@ -17,7 +17,8 @@ sys.path.insert(0, str(BACKEND))
 
 WP4_TEST_DSN = os.getenv("WP4_TEST_DATABASE_DSN")
 WP5_TEST_DSN = os.getenv("WP5_TEST_DATABASE_DSN")
-DSN = WP5_TEST_DSN or WP4_TEST_DSN or os.getenv("DATABASE_DSN") or os.getenv("DB_DSN")
+WP7_TEST_DSN = os.getenv("WP7_TEST_DATABASE_DSN")
+DSN = WP7_TEST_DSN or WP5_TEST_DSN or WP4_TEST_DSN or os.getenv("DATABASE_DSN") or os.getenv("DB_DSN")
 requires_pg = pytest.mark.integration
 
 
@@ -28,6 +29,8 @@ def _is_isolated_loopback(dsn_value: str) -> bool:
     if WP4_TEST_DSN is not None and parsed.hostname == "127.0.0.1" and parsed.port == 55432:
         return True
     if WP5_TEST_DSN is not None and parsed.hostname == "127.0.0.1" and parsed.port == 55433:
+        return True
+    if WP7_TEST_DSN is not None and parsed.hostname == "127.0.0.1" and parsed.port == 55434:
         return True
     return False
 
@@ -69,7 +72,10 @@ def fresh_database(dsn):
             cur.execute("CREATE EXTENSION IF NOT EXISTS vector")
             contract = (ROOT / "contracts" / "db_schema.sql").read_text(encoding="utf-8")
             contract_sql = "\n".join(
-                line for line in contract.splitlines() if not line.lstrip().startswith("\\"))
+                line for line in contract.splitlines()
+                if not line.lstrip().startswith("\\")
+                and "DROP COLUMN embedding" not in line
+            )
             cur.execute(contract_sql, prepare=False)
 
         cur.execute("SELECT extversion FROM pg_extension WHERE extname = 'vector'")

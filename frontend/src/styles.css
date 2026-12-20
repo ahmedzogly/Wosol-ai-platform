@@ -207,3 +207,48 @@ tr:hover td { background: #FAFCFA; }
   border-radius: var(--radius); padding: 14px 18px; margin-bottom: 18px; font-size: .9rem;
 }
 .notice b { display: block; margin-bottom: 4px; }
+
+/* ----------------------------- WP-7 UI additions -------------------------- */
+.history-panel {
+  margin-top: 14px; border-top: 1px solid var(--line); padding-top: 12px;
+  display: grid; gap: 8px;
+}
+.history-head {
+  display: flex; align-items: center; justify-content: space-between;
+  font-size: .78rem; font-weight: 700; color: var(--brand);
+}
+.history-list { display: grid; gap: 6px; max-height: 360px; overflow-y: auto; }
+.history-item {
+  text-align: right; background: #fff; border: 1px solid var(--line);
+  border-radius: 9px; padding: 7px 9px; cursor: pointer; font: inherit;
+  font-size: .78rem; color: var(--ink); display: grid; gap: 2px;
+}
+.history-item:hover { border-color: var(--brand-2); background: var(--brand-soft); }
+.history-item.active { border-color: var(--brand); background: var(--brand-soft); font-weight: 700; }
+.history-item small { color: var(--muted); font-size: .68rem; }
+
+.stream-status.streaming::before {
+  content: ""; width: 8px; height: 8px; border-radius: 50%;
+  background: var(--ok); display: inline-block; animation: wosolPulse 1.1s infinite;
+}
+@keyframes wosolPulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: .25; }
+}
+
+.doc-actions { display: flex; gap: 4px; flex-wrap: wrap; }
+.doc-actions button { padding: 3px 8px; font-size: .72rem; }
+.doc-badges { display: flex; gap: 4px; flex-wrap: wrap; margin-top: 3px; }
+.doc-warning { display: block; color: var(--warn); font-size: .7rem; margin-top: 2px; }
+
+.budget-banner {
+  border-radius: var(--radius); padding: 14px 18px; margin-bottom: 18px;
+  border: 1px solid var(--line); background: var(--surface); display: grid; gap: 8px;
+}
+.budget-banner.warn { border-color: #E0B96B; background: #FBF6EA; color: #6B4E0F; }
+.budget-banner.err { border-color: #DDA5A5; background: #FBEFEF; color: var(--err); }
+.budget-banner-head { display: flex; justify-content: space-between; align-items: center; gap: 10px; font-size: .9rem; }
+.budget-bar { height: 10px; background: #E9EEEA; border-radius: 999px; overflow: hidden; }
+.budget-bar-fill { height: 100%; background: var(--ok); transition: width .25s ease; }
+.budget-banner.warn .budget-bar-fill { background: #C28212; }
+.budget-banner.err .budget-bar-fill { background: var(--err); }

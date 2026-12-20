@@ -1,0 +1,257 @@
+openapi: 3.1.0
+info:
+  title: Wosol AI — Sovereign Platform v1.1 API Addendum
+  version: 1.1.0
+  description: |
+    ملحق OpenAPI منفصل لوثائق مسارات وتوسعات حزمة WP-7 في الإصدار v1.1.0.
+    لا يُعدّل هذا الملحق العقد المجمّد `contracts/openapi.yaml` بأي شكل.
+    كل المسارات محمية بالمصادقة الموحّدة (OIDC Bearer JWT في الإنتاج).
+paths:
+  /v1/chat:
+    post:
+      tags: [chat]
+      summary: محادثة غير متدفقة مع حفظ كامل في جدولي conversations وmessages
+      description: |
+        محظور على دور `auditor` المستقل (`403 AUDITOR_CONTENT_FORBIDDEN` مع تسجيل تدقيق).
+        يُنشئ أو يتابع `conversation_id` مع عزل صارم لكل `(tenant_id, user_id)`،
+        ويحفظ أدوار `user` و`tool` و`assistant` مع `citations` و`cost_egp` و`model_used` و`content_sha256`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [message]
+              properties:
+                message: { type: string, minLength: 1, maxLength: 8000 }
+                conversation_id: { type: string, format: uuid, nullable: true }
+                requested_tier:
+                  type: string
+                  enum: [air_gapped, egypt_sovereign, global_cloud]
+      responses:
+        '200':
+          description: إجابة موثّقة ومُتحقَّق منها رقمياً ومخزّنة على الخادم
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  conversation_id: { type: string, format: uuid }
+                  message_id: { type: string, format: uuid }
+                  content_sha256: { type: string }
+                  answer: { type: string }
+                  intent: { type: string }
+                  citations: { type: integer }
+                  citations_list: { type: array, items: { type: object } }
+                  tool_results: { type: array, items: { type: object } }
+                  numeric_verified: { type: boolean }
+                  cost_egp: { type: number }
+                  provider: { type: string, nullable: true }
+                  model_used: { type: string, nullable: true }
+                  sovereignty_tier: { type: string }
+                  elapsed_ms: { type: integer }
+        '403': { description: محظور على auditor أو وفق سياسة السيادة / خارج النطاق }
+        '404': { description: المحادثة غير موجودة أو مملوكة لمستخدم/مستأجر آخر }
+        '422': { description: فشل التحقق الرقمي أو طلب فارغ أو لا يوجد سياق كافٍ }
+        '429': { description: تجاوز الميزانية الشهرية أو محدِّد المعدل }
+
+  /v1/conversations:
+    get:
+      tags: [chat]
+      summary: قائمة محادثات المستخدم الحالي (عزل صارم tenant_id + user_id)
+      description: محظور على دور `auditor` المستقل (`403 AUDITOR_CONTENT_FORBIDDEN`).
+      parameters:
+        - name: limit
+          in: query
+          schema: { type: integer, default: 50, minimum: 1, maximum: 200 }
+      responses:
+        '200':
+          description: قائمة ملخصات المحادثات مرتّبة بالأحدث
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/ConversationSummary' }
+        '403': { description: محظور على دور auditor }
+
+  /v1/conversations/{conversation_id}:
+    get:
+      tags: [chat]
+      summary: تفاصيل محادثة ورسائلها بالترتيب التسلسلي (`seq`) مع الاستشهادات والتكلفة
+      description: لا يمكن لمستخدم أو مستأجر آخر قراءة المحادثة (`404`). محظور على `auditor` (`403`).
+      parameters:
+        - name: conversation_id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: تفاصيل المحادثة الكاملة
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ConversationDetail' }
+        '403': { description: محظور على دور auditor }
+        '404': { description: غير موجودة أو غير مصرح بالوصول }
+
+  /v1/export:
+    post:
+      tags: [export]
+      summary: تصدير تقرير PDF/XLSX مربوط بـ message_id وموافقة HITL في الإنتاج
+      description: |
+        توسعة WP-7:
+        - في `APP_ENV=production`: يُلزم تمرير `message_id` (`422 MESSAGE_ID_REQUIRED`)
+          ويُفرض `REQUIRE_EXPORT_HITL=true` تلقائياً (`403 HITL_REQUIRED` دون موافقة معتمدة).
+        - عند تمرير `message_id`: تُجلب الإجابة والاستشهادات والتكلفة وبصمة `content_sha256`
+          من سجل `messages` المخزّن على الخادم مع تجاهل أي نص يرسله العميل.
+        - محظور على دور `auditor` المستقل (`403 AUDITOR_CONTENT_FORBIDDEN`).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [format]
+              properties:
+                format: { type: string, enum: [xlsx, pdf] }
+                title: { type: string, default: تقرير موثّق }
+                message_id: { type: string, format: uuid, nullable: true }
+                hitl_request_id: { type: string, format: uuid, nullable: true }
+                answer: { type: string, description: يُقبل فقط خارج الإنتاج وعند غياب message_id }
+                columns: { type: array, items: { type: string } }
+                rows: { type: array, items: { type: array, items: {} } }
+                sources: { type: array, items: { type: object } }
+                cost_egp: { type: number }
+      responses:
+        '200':
+          description: ملف التصدير مع ترويسات `X-Audit-Seq`, `X-Audit-Hash`, `X-Message-Id`, `X-Content-SHA256`
+        '400': { description: الرسالة ليست من دور assistant }
+        '403': { description: غياب HITL في الإنتاج أو استهلاك مسبق أو دور auditor }
+        '404': { description: الرسالة غير موجودة أو مملوكة لمستخدم/مستأجر آخر }
+        '422': { description: غياب message_id في الإنتاج أو صيغة غير مدعومة }
+
+  /v1/documents/{document_id}/supersede:
+    post:
+      tags: [documents]
+      summary: أرشفة إصدار مستند واستبعاده من الاسترجاع الافتراضي (`tenant_admin`/`admin` فقط)
+      parameters:
+        - { name: document_id, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: تم تحديث lifecycle إلى superseded مع تسجيل `document.superseded`
+        '403': { description: يتطلب دور admin }
+        '404': { description: المستند غير موجود }
+
+  /v1/documents/{document_id}/reindex:
+    post:
+      tags: [documents]
+      summary: إعادة تضمين وفهرسة مقاطع المستند القائمة (`tenant_admin`/`admin` فقط)
+      parameters:
+        - { name: document_id, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: تم التحديث مع تسجيل `document.reindexed`
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  document_id: { type: string }
+                  status: { type: string, enum: [indexed] }
+                  chunks: { type: integer }
+        '403': { description: يتطلب دور admin (محظور على auditor) }
+        '404': { description: المستند غير موجود }
+        '409': { description: لا توجد مقاطع قابلة لإعادة الفهرسة أو عدم تطابق نموذج التضمين }
+
+  /v1/documents/{document_id}:
+    delete:
+      tags: [documents]
+      summary: حذف مستند ومقاطعه مع تسجيل `document.deleted` (`tenant_admin`/`admin` فقط)
+      parameters:
+        - { name: document_id, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: تم الحذف بنجاح
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  document_id: { type: string }
+                  deleted: { type: boolean }
+        '403': { description: يتطلب دور admin (محظور على auditor) }
+        '404': { description: المستند غير موجود }
+
+components:
+  schemas:
+    ConversationSummary:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        title: { type: string }
+        message_count: { type: integer }
+        total_cost_egp: { type: number }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+
+    StoredMessage:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        conversation_id: { type: string, format: uuid }
+        seq: { type: integer }
+        role: { type: string, enum: [user, assistant, tool, system] }
+        content: { type: string }
+        citations: { type: array, items: { type: object } }
+        tool_calls: { type: array, items: { type: object } }
+        model_used: { type: string, nullable: true }
+        provider_id: { type: string, format: uuid, nullable: true }
+        cost_egp: { type: number }
+        latency_ms: { type: integer, nullable: true }
+        content_sha256: { type: string }
+        created_at: { type: string, format: date-time }
+
+    ConversationDetail:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        title: { type: string }
+        total_cost_egp: { type: number }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+        messages:
+          type: array
+          items: { $ref: '#/components/schemas/StoredMessage' }
+
+    BudgetStatusV11:
+      description: الحقول الإضافية المُعادة في `GET /v1/admin/budget` دون كسر حقول العقد المجمّد
+      type: object
+      properties:
+        month: { type: string, example: '2026-12' }
+        spent_egp: { type: number }
+        reserved_egp: { type: number }
+        cap_egp: { type: number }
+        remaining_egp: { type: number, nullable: true }
+        utilization_pct: { type: number, nullable: true }
+        warning: { type: boolean }
+        is_blocked: { type: boolean }
+
+    DocumentMetadataV11:
+      description: البيانات الوصفية الإضافية في `GET /v1/documents` (دون أي نصوص أو مقاطع)
+      type: object
+      properties:
+        id: { type: string }
+        filename: { type: string }
+        mime_type: { type: string }
+        pages: { type: integer, nullable: true }
+        status: { type: string, enum: [pending, processing, indexed, failed, quarantined] }
+        error: { type: string, nullable: true }
+        pii_redacted: { type: boolean }
+        ocr_used: { type: boolean }
+        ocr_confidence: { type: number, nullable: true }
+        ocr_engine: { type: string, nullable: true }
+        warnings: { type: array, items: { type: string } }
+        effective_date: { type: string, nullable: true }
+        lifecycle: { type: string }
+        chunks: { type: integer }
+        departments: { type: array, items: { type: string } }
+        created_at: { type: string, format: date-time }

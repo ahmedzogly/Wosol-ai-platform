@@ -58,17 +58,23 @@ def main() -> int:
         if "enterprise-full" in (services.get(gpu_svc, {}).get("profiles") or []):
             problems.append(f"{gpu_svc}: يجب عزله في gpu-local لا enterprise-full")
 
-    # الافتراضي air-gapped؛ egress اختياري وموجود في override منفصل.
+    # الافتراضي air-gapped؛ internal تبقى internal: true وedge تُرفق بـnginx وحدها لنشر 443.
     networks = data.get("networks", {})
     internal = networks.get("internal", {})
     if internal.get("internal") is not True:
         problems.append("الشبكة internal غير موسومة internal: true")
-    if set(networks) != {"internal"}:
-        problems.append(f"شبكات غير مسموح بها في الوضع الافتراضي: {sorted(set(networks) - {'internal'})}")
+    if set(networks) != {"internal", "edge"}:
+        problems.append(f"شبكات غير مسموح بها في الوضع الافتراضي: {sorted(set(networks) ^ {'internal', 'edge'})}")
+    edge = networks.get("edge", {})
+    if edge.get("driver") != "bridge" or edge.get("internal") is True or edge.get("external") is True:
+        problems.append("الشبكة edge يجب أن تكون bridge غير internal وغير external لخدمة nginx وحدها")
 
     for name, svc in services.items():
         if "internal" not in (svc.get("networks") or []):
             problems.append(f"{name}: خارج الشبكة الداخلية")
+    edge_members = sorted(name for name, svc in services.items() if "edge" in (svc.get("networks") or []))
+    if edge_members != ["nginx"]:
+        problems.append(f"الشبكة edge مخصصة لـ nginx وحدها؛ الأعضاء الفعليون: {edge_members}")
 
     if not EGRESS_COMPOSE.is_file():
         problems.append("ملف docker-compose.egress.yml غير موجود")
@@ -155,7 +161,7 @@ def main() -> int:
         for p in problems:
             print(f"❌ {p}")
         return 1
-    print("✅ compose سليم: 3 نماذج، شبكة zero-egress، بلا أسرار صريحة، بلا '*' في CORS")
+    print("✅ compose سليم: 3 نماذج، شبكة internal معزولة + edge لـnginx وحدها، بلا أسرار صريحة، بلا '*' في CORS")
     return 0
 
 

@@ -1,91 +1,127 @@
-# وصول | Wosol AI — منصة الذكاء الاصطناعي المؤسسية
+# وصول | Wosol AI — منصة الذكاء الاصطناعي المؤسسية السيادية
 
 > **وصول** مساعد مؤسسي عربي: يسأل الموظف مستندات إدارته ويحصل على إجابة موثّقة
 > بمصادرها، مع اعتماد بشري للإجراءات الحساسة وسجل تدقيق قابل للفحص.
 > `SovereignEG` و`vLLM` مزوّدان للنماذج فقط — لا هوية للمنصة.
-> **المرحلة الحالية: v1.0.0-rc1 — كل الوكلاء سلّموا، والدمج تم بمراجعة Agent 00.**
-> 107 اختباراً آلياً ناجحاً · Golden Set 50 سؤالاً (100% استرجاع، 0 تسريب صلاحيات) · تقرير التوقيع: `docs/SIGN_OFF.md`
-> B2B AI agent platform for Arabic documents — sovereign, on-prem/air-gapped, model-agnostic.
+>
+> **الحالة الحالية (تحضير `v1.1.0` — غير مدموج في `main` وغير موسوم `v1.1.0` بعد):**
+> الفرع النشط `feat/v1.1-hardening` (مبني على `v1.0.1-baseline` من `feat/v1-final`).
+> المراحل `P1` و`P2` مغلقتان بالكامل، وحزم `WP-6` (كودياً وتكاملياً) و`WP-7` مكتملتان،
+> وحزمة `WP-8` في مرحلتها التحضيرية بانتظار قرار المالك بشأن تشغيل `golden-live`
+> ثم الدمج في `main` وإنشاء وسم `v1.1.0`.
+> سجل القياس الحي الكامل: [`docs/V1.1_HARDENING_TRACKER.md`](docs/V1.1_HARDENING_TRACKER.md)
+> · مسودة التقرير الصادق رقمياً: [`docs/SIGN_OFF_v1.1.0.md`](docs/SIGN_OFF_v1.1.0.md).
 
 ## 1. ابدأ من هنا
 | الملف | الغرض |
 | :--- | :--- |
-| `docs/ROLE_SPLIT.md` | **تقسيم الأدوار الرسمي** + RACI + المراحل + بروتوكول التسليم + تعريف "منتهٍ" |
-| `docs/RISK_REGISTER.md` | المخاطر الهندسية وقرارات التصميم (ADR) + حدود بيئة التنفيذ |
-| `contracts/db_schema.sql` | العقد الكامل لقاعدة البيانات (PostgreSQL + pgvector) — **مُجمّد** |
-| `contracts/openapi.yaml` | العقد الكامل للـ API (OpenAPI 3.1) — **مُجمّد** |
-| `security/GUARDRAILS.md` | مصفوفة السيادة، SSRF، ACL، PII، HITL، وسجل التدقيق + قائمة الرفض التلقائي |
-| `security/zero_egress.py` | اختبار air-gapped وقياس مضيفي egress المقيّد؛ سياسة الجدار الناري في `docs/EGRESS_ALLOWLIST.md` |
-| `docker-compose.yml` | `sovereign-lite`, `enterprise-full` (CPU), و`gpu-local`; egress اختياري عبر override |
-| `infra/nginx/nginx.conf` | TLS 1.3 فقط + Rate limit لكل مستأجر + ترويسات أمان |
-| `handoffs/` | تقارير التسليم لكل وكيل (JSON Schema + مثال Agent 02) |
+| [`docs/V1.1_HARDENING_TRACKER.md`](docs/V1.1_HARDENING_TRACKER.md) | سجل التحصين الحي `WO-2026-V1.1-HARDENING-REV1` والأدلة المقيسة |
+| [`docs/PRODUCTION_OPERATIONS_GUIDE.md`](docs/PRODUCTION_OPERATIONS_GUIDE.md) | **دليل التشغيل الإنتاجي العربي**: إقلاع الأوضاع، الترحيلات `001`–`008`، `pg_dump`/الاستعادة، تدوير `KEK`، استكشاف الأعطال، وجدار الخروج |
+| [`docs/SIGN_OFF_v1.1.0.md`](docs/SIGN_OFF_v1.1.0.md) | مسودة تقرير الاعتماد `v1.1.0` وفق الصدق الرقمي + `Veto Log` |
+| [`docs/OPENAPI_V1.1_ADDENDUM.yaml`](docs/OPENAPI_V1.1_ADDENDUM.yaml) | ملحق OpenAPI 3.1.0 لمسارات `v1.1` الجديدة/الموسّعة (المحادثات، التصدير بـ`message_id`، إدارة المستندات) |
+| [`docs/SECRETS_AND_KEK_ROTATION.md`](docs/SECRETS_AND_KEK_ROTATION.md) | سياسة الأسرار وتدوير `KEK` عبر `scripts/rotate_kek.py` |
+| [`docs/EGRESS_ALLOWLIST.md`](docs/EGRESS_ALLOWLIST.md) | سياسة الخروج الشبكي (`air_gapped` / `restricted` / `egypt_sovereign`) وقائمة المضيفين |
+| [`docs/EDGE_NGINX_TLS.md`](docs/EDGE_NGINX_TLS.md) | شهادات TLS 1.3 وترويسات الأمان عند الحافة Nginx |
+| [`docs/LOCAL_RUNBOOK.md`](docs/LOCAL_RUNBOOK.md) | التشغيل المحلي مع/بدون Docker |
+| [`contracts/db_schema.sql`](contracts/db_schema.sql) | العقد المرجعي لقاعدة البيانات (PostgreSQL 16 + pgvector) — **مُجمّد** |
+| [`contracts/openapi.yaml`](contracts/openapi.yaml) | العقد المرجعي للـ API (OpenAPI 3.1) — **مُجمّد** |
+| [`security/GUARDRAILS.md`](security/GUARDRAILS.md) | مصفوفة السيادة، SSRF، ACL، PII، HITL، وسجل التدقيق |
 
 ## 2. هيكل المستودع
-```
-wosol-ai-platform/
-├── contracts/            # 👑 Agent 00 — عقود مجمّدة
-├── security/             # 👑 00 + 🛡️ 01
-├── infra/                # 🛡️ Agent 01 (compose helpers, nginx, keycloak, seed.sql)
+```text
+sovereign-ai-platform/
+├── .github/workflows/ci.yml   # مسار CI الإلزامي (نظافة/عقود، أوفلاين، تكامل PG16+Redis7، واجهة، صور)
+├── contracts/                 # عقود مجمّدة (openapi.yaml, db_schema.sql)
+├── security/                  # حراس السيادة وفحص zero_egress.py
+├── infra/
+│   ├── .env.example           # قالب البيئة الآمن (infra/.env مستثنى من Git)
+│   ├── certs/                 # شهادات TLS (مستثناة من Git؛ توليد محلي عبر gen_dev_certs.sh)
+│   ├── keycloak/              # realm-dev.json (للتطوير فقط) وrealm-prod.json (الافتراضي)
+│   ├── migrations/            # الترحيلات التسلسلية المتكررة 001..008
+│   ├── nginx/nginx.conf       # TLS 1.3 + حد معدل IP + إخفاء الترويسات المكررة
+│   └── postgres/              # تهيئة قاعدتي keycloak وlangfuse المستقلتين
 ├── backend/
-│   ├── app.py            # 👑 تجميع FastAPI (12 مساراً موثّقاً)
-│   ├── web/index.html    # 🎨 Agent 05 — واجهة عربية RTL بلا موارد خارجية
-│   ├── gateway/          # 🔌 Agent 02 — policy · crypto · ssrf · engine
-│   ├── rag/              # 📄 Agent 03 — arabic_normalize · chunker · acl · parsers · ports · pipeline
-│   ├── agents/           # 🧠 Agent 04 — pii · tools/calc · graph
-│   ├── audit/            # 🔍 Agent 06 — hash_chain
-│   └── tests/            # 🔍 107 اختباراً (unit + E2E + اختراق صلاحيات)
-├── frontend/             # 🎨 Agent 05
-├── golden_set/           # 🔍 50 سؤالاً + REPORT.md + المستندات المرجعية
-├── handoffs/             # 7 تقارير تسليم + JSON Schema
-└── docs/SIGN_OFF.md      # 👑 تقرير التوقيع النهائي + Veto Log
+│   ├── app.py                 # FastAPI (البث SSE غير حاجب، المحادثات، التصدير بـmessage_id، فصل auditor)
+│   ├── pg_state.py            # ربط مستودعات PostgreSQL وتطبيق الترحيلات
+│   ├── security_boot.py       # حارس الإقلاع Fail-Fast وتنقيح الأسرار
+│   ├── common/                # عميل Redis RESP2، مزامنة Pub/Sub، ومحدِّد المعدل المشترك
+│   ├── db/                    # AuditRepo، BudgetRepo، HitlRepo، ConversationRepo، ProviderRepo
+│   ├── gateway/               # البوابة السيادية (تشفير AES-256-GCM، SSRF، حجوزات ميزانية TTL، vision_ocr، rerank)
+│   ├── rag/                   # تطبيع عربي، ACL قبل الاسترجاع، OCRBackend، Reranker، ترقيم DOCX/XLSX
+│   ├── agents/                # المخطط العربي الحتمي، PII، SQL للقراءة فقط، HITL الذرّي، التصدير
+│   ├── verification/          # NumberGateStream وNumericVerifier
+│   └── tests/                 # اختبارات وحدة، أمن، تكامل PG16/Redis7، وبناء نشر
+├── frontend/                  # واجهة عربية RTL (تاريخ المحادثات، SSE حي، إدارة مستندات، شريط ميزانية 80%)
+├── golden_set/                # 50 سؤالاً + 15 حالة عدائية + runner_rc2a.py (فصل semantic-eval عن pipeline-sanity)
+├── scripts/                   # validate_compose, check_repo_hygiene, build_release_archive, rotate_kek, gen_dev_certs, offline_bundle
+├── handoffs/                  # تقارير التسليم JSON لكل حزمة عمل (WP-2..WP-8 prep)
+└── docs/                      # الأدلة التشغيلية والتقارير وملاحق OpenAPI
 ```
 
-## 3. التشغيل والحالة
+## 3. التشغيل السريع والتحقق
+> **`infra/.env` هو مصدر الإعداد الوحيد لـ Compose.** لا تقرأ/تُدرج أسراره في Git.
+
+### أوضاع Docker Compose الثلاثة
+| الوضع | الخدمات | الشبكات | الموارد |
+|---|---|---|---|
+| `sovereign-lite` | `postgres`, `redis`, `api`, `frontend` | `internal` (`internal: true`) | CPU فقط (`4/4`) |
+| `enterprise-full` | `postgres`, `redis`, `keycloak`, `langfuse`, `api`, `frontend`, `nginx` | `internal` للجميع + `edge` لـ`nginx` وحدها لنشر المنفذ `443` | CPU فقط (`7/7`) |
+| `gpu-local` | `postgres`, `redis`, `api`, `frontend`, `vllm`, `ocr-local`, `reranker-local` | `internal` (`internal: true`) | GPU معزولة (`7/7`) |
+
 ```bash
-# 1) تشغيل المنصة محلياً (بلا Docker) — API + واجهة عربية RTL
+# 1) تجهيز البيئة الآمنة والتحقق البنيوي
 test -f infra/.env || cp infra/.env.example infra/.env
-chmod 600 infra/.env  # املأ القيم في infra/.env دون استبدال ملف موجود
-(cd backend && pip install -r requirements.txt)
-(
-  cd backend
-  set -a; . ../infra/.env; set +a
-  python3 -m uvicorn app:app --host 0.0.0.0 --port 8420
-)
-#    ← افتح http://localhost:8420  (بدّل الهوية من الشريط الجانبي لرؤية عزل الصلاحيات)
+chmod 600 infra/.env  # املأ القيم محلياً ولا تُدرجه في Git
+sh scripts/gen_dev_certs.sh  # للتطوير المحلي فقط؛ الإنتاج عبر PKI المؤسسة
+python scripts/validate_compose.py
+python scripts/check_repo_hygiene.py
 
-# 2) الاختبارات (107)
-(cd backend && python3 -m pytest tests -q)
-
-# 3) تقييم Golden Set
-(cd backend && python3 ../golden_set/build_golden_set.py)
-
-# Docker: infra/.env هو مصدر الإعداد الوحيد لـ Compose
-test -f infra/.env || cp infra/.env.example infra/.env
-chmod 600 infra/.env  # املأ القيم في infra/.env دون استبدال ملف موجود
+# 2) إقلاع sovereign-lite أو enterprise-full (الإنتاج يستخدم realm-prod.json افتراضياً)
 docker compose --env-file infra/.env --profile sovereign-lite up -d --build
-
-# enterprise-full في التطوير فقط: عيّن KEYCLOAK_REALM_FILE=realm-dev.json
-# وDEPLOYMENT_PROFILE=enterprise-full في عملية Compose؛ الإنتاج يستخدم realm-prod.json.
-KEYCLOAK_REALM_FILE=realm-dev.json DEPLOYMENT_PROFILE=enterprise-full \\
+DEPLOYMENT_PROFILE=enterprise-full APP_ENV=production \
   docker compose --env-file infra/.env --profile enterprise-full up -d --build
-# gpu-local يتطلب NVIDIA GPU وأوزاناً في ./models؛ لا يدخل GPU ضمن enterprise-full
+
+# 3) الوضع المقيّد بالخروج (يتطلب شبكة خارجية محكومة بجدار ناري على TCP/443 فقط)
+EGRESS_MODE=restricted docker compose --env-file infra/.env \
+  -f docker-compose.yml -f docker-compose.egress.yml \
+  --profile enterprise-full up -d --build
+
+# 4) وضع GPU المحلي (يتطلب أوزاناً محلية في ./models)
 docker compose --env-file infra/.env --profile gpu-local up -d
 ```
 
-## 4. حالة المراحل
-| المرحلة | الحالة | المخرجات |
-| :--- | :-: | :--- |
-| **P0** العقود | ✅ | `contracts/openapi.yaml`, `contracts/db_schema.sql`, GUARDRAILS, ROLE_SPLIT, RISK_REGISTER |
-| **P1** البنية والبوابة | ✅ | AES-256-GCM, SSRF guard, محرك توجيه سيادي, Nginx TLS1.3, offline bundle, zero-egress |
-| **P2** المعرفة والذكاء | ✅ | تطبيع عربي + تجذير, تجزئة واعية بالمواد, ACL قبل الاسترجاع, PII مصرية, حساب Decimal sandbox, SSE |
-| **P3** الواجهة والتدقيق | ✅ | واجهة RTL (5 شاشات), سلسلة تدقيق SHA-256, Golden Set 50 سؤالاً, E2E |
-| **P4** التكامل | ✅ | 5 فروع مدموجة بمراجعة, 7 تقارير Handoff, `docs/SIGN_OFF.md` |
+### الاختبارات وبناء الواجهة والأرشيف النظيف
+```bash
+# بناء الواجهة (TypeScript + Vite)
+(cd frontend && npm ci && npm run build)
 
-**الفروع:** `feat/infra-v1`, `feat/gateway-v1`, `feat/rag-v1`, `feat/agents-v1`, `feat/qa-v1` — كلها مدموجة في `main` بعد اجتياز Handoff.
+# اختبارات أوفلاين (على Windows اضبط WEASYPRINT_DLL_DIRECTORIES وos.add_dll_directory)
+python -m pytest -m "not live" \
+  --ignore=backend/tests/integration \
+  --ignore=backend/tests/e2e/test_api_flows.py \
+  --ignore=backend/tests/e2e/test_v1_endpoints.py \
+  --ignore=backend/tests/agents/test_state_reload_unit.py \
+  -k "not test_api_validation_error_and_401_do_not_echo_secret and not test_app_startup_ok_in_development"
+
+# بناء والتحقق من أرشيف تسليم نظيف واحد (بلا .env أو node_modules أو __pycache__ أو ملفات مؤقتة)
+python scripts/build_release_archive.py --out dist/wosol-ai-platform-v1.1.0-prep.tar.gz
+python scripts/build_release_archive.py --verify dist/wosol-ai-platform-v1.1.0-prep.tar.gz
+```
+
+## 4. حالة حزم `v1.1.0` والبنود المعلّقة
+| المرحلة | الحالة | الملخص |
+| :--- | :--- | :--- |
+| `P0` (`WP-0`) | `6 / 7` (`85.71%`) | خط الأساس `v1.0.1-baseline` والتفريع واعتماد القرارات الثلاثة؛ `AC-P0-03` معلّق خارجياً |
+| `P1` (`WP-1`–`WP-3`) | `12 / 12` (`100.00%`) | مغلقة تشغيلياً (`1687abe`): Nginx، أسرار/KEK، Keycloak، Langfuse، عزل `gpu-local`، والآن شبكة `edge` لـ`nginx` وحدها |
+| `P2` (`WP-4`–`WP-5`) | `10 / 10` (`100.00%`) | مغلقة بالكامل (`72090de`): ميزانية ذرّية بـTTL، تدقيق متزامن (200)، SSE/Number-Gate، `model_routes`، Redis Pub/Sub ومحدِّد معدل مشترك، HITL ذرّي |
+| `P3` (`WP-6`–`WP-7`) | `13 / 15` (`86.67%`) | `WP-6` مغلقة كودياً (`919368c`) و`WP-7` مغلقة (`c4060fb`)؛ يبقى `AC-P3-05` و`AC-P3-06` بحالة `PENDING_EXTERNAL` |
+| `P4` (`WP-8` تحضيري) | قيد الإكمال | CI، دليل التشغيل، `README`، فحص `golden_docs` UTF-8، سكربت الأرشيف النظيف، ومسودة `SIGN_OFF_v1.1.0.md`؛ **لم يتم الدمج في `main` ولا وسم `v1.1.0` بعد** |
+
+> **التزام الصدق الرقمي:** لا تُقدَّم نتائج `HashingEmbedder` أو المحاكاة كجودة دلالية. التشغيل الحي لـ`golden-live` (50 سؤالاً + 15 عدائياً) و`semantic-eval` متوقف حتى إذن المالك الصريح بمفتاح `SovereignEG`.
 
 ## 5. مبادئ لا تُخترق
 1. لا بيانات تخرج من النطاق المسموح — هندسياً، لا بالوعود.
 2. لا مزوّد واحد يُحتكر: كل شيء عبر OpenAI-Compatible Gateway.
 3. العربية أولاً، لا كترجمة لاحقة.
-4. الأرقام تُحسب بأداة حتمية، والصلاحيات تُفلتر قبل الاسترجاع.
+4. الأرقام تُحسب بأداة حتمية وتُحجز في البث، والصلاحيات تُفلتر قبل الاسترجاع، ودور `auditor` معزول عن محتوى الإدارات.
 5. سجل تدقيق سلسلة تجزئة لا يقبل التعديل — حتى من داخل التطبيق.

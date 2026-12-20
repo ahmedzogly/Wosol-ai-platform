@@ -29,8 +29,13 @@ def test_profiles_have_expected_services():
 def test_network_is_zero_egress_and_every_service_is_on_it():
     data = _compose()
     assert data["networks"]["internal"]["internal"] is True
+    assert set(data["networks"]) == {"internal", "edge"}
+    assert data["networks"]["edge"]["driver"] == "bridge"
+    assert data["networks"]["edge"].get("internal") is not True
     for name, svc in data["services"].items():
         assert "internal" in (svc.get("networks") or []), name
+    edge_members = sorted(n for n, s in data["services"].items() if "edge" in (s.get("networks") or []))
+    assert edge_members == ["nginx"], edge_members
 
 
 def test_vllm_never_publishes_host_ports():

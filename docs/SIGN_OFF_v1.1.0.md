@@ -11,12 +11,12 @@
 
 | المرحلة | المكتمل / الإجمالي | النسبة | الحالة |
 |---|---:|---:|---|
-| `P0` (`WP-0`) | `6 / 7` | `85.71%` | مثبتة في `v1.0.1-baseline`؛ `AC-P0-03` معلّق خارجياً |
+| `P0` (`WP-0`) | `7 / 7` | `100.00%` | مغلقة بالكامل (`v1.0.1-baseline` + خط الأساس الحي `AC-P0-03` على `v1.1`) |
 | `P1` (`WP-1`–`WP-3`) | `12 / 12` | `100.00%` | مغلقة تشغيلياً (`1687abe`) + إغلاق ملاحظة شبكة `edge` لـ`nginx` في `WP-8` |
 | `P2` (`WP-4`–`WP-5`) | `10 / 10` | `100.00%` | مغلقة بالكامل (`8e69eb5`, `72090de`) |
-| `P3` (`WP-6`–`WP-7`) | `13 / 15` | `86.67%` | `WP-6` كودياً (`919368c`) و`WP-7` بالكامل (`c4060fb`)؛ `AC-P3-05`/`AC-P3-06` معلّقان خارجياً |
+| `P3` (`WP-6`–`WP-7`) | `15 / 15` | `100.00%` | مغلقة بالكامل (`WP-6` شاملةً `semantic-eval` و`golden-live` الحيتين + `WP-7` `c4060fb`) |
 | `P4` (`WP-8`) | `6 / 9` | `66.67%` | منجز: `AC-P4-01`, `04`, `05`, `06`, `07`, `08`؛ مسودة: `AC-P4-09`؛ مؤجّل بقرار المالك: `AC-P4-02`, `03` |
-| **الإجمالي** | **`47 / 53`** | **`88.68%`** | **3 بنود `PENDING_EXTERNAL` · مسودة 1 `IN_PROGRESS` · بندان ختاميان `NOT_STARTED`** |
+| **الإجمالي** | **`50 / 53`** | **`94.34%`** | **المراحل `P0`–`P3` مغلقة (`100%`) · مسودة 1 `IN_PROGRESS` · بندان ختاميان `NOT_STARTED`** |
 
 ---
 
@@ -58,27 +58,33 @@
 
 ---
 
-## 3. البنود المعلّقة خارجياً والخطوات الختامية المؤجّلة
+## 3. نتائج التقييم الدلالي و`golden-live` الحية والخطوات الختامية المؤجّلة
 
-### 3.1 `PENDING_EXTERNAL` (تتطلب إذن المالك الصريح + مفتاح `SovereignEG`)
-| المعيار | المطلوب | الحالة |
-|---|---|---|
-| `AC-P0-03` | قياس خط أساس `golden-live` على البيئة الحية | **`PENDING_EXTERNAL`** — لم يُرسل أي طلب حي أو مدفوع |
-| `AC-P3-05` | تشغيل التقييم الدلالي الحقيقي (`--gate semantic-eval --live`) بنموذج تضمين دلالي فعلي (`embeddinggemma-300m` / `BGE-M3`) | **`PENDING_EXTERNAL`** — الكود يرفض `HashingEmbedder` صراحةً التزاماً بالمادة 8 |
-| `AC-P3-06` | تشغيل `golden-live` الكامل (50 سؤالاً + 15 حالة عدائية) ومقارنته بخط الأساس | **`PENDING_EXTERNAL`** — `--dry-run-plan` جاهز (`50 + 15 = 65`, `paid_requests_sent=0`) |
+### 3.1 القياسات الحية المكتملة (`AC-P0-03`, `AC-P3-05`, `AC-P3-06` — أُغلقت)
+
+| البوابة / التقرير | النماذج والأبعاد | الأرقام الحرفية المقيسة | التكلفة والزمن |
+|---|---|---|---|
+| `semantic-eval` ([semantic_eval_live_report.json](../golden_set/reports/semantic_eval_live_report.json)) — `AC-P3-05` | `SovereignEG/embeddinggemma-300m` (`dim=768`, `chunks_768`, بلا `HashingEmbedder`) | `questions=50` · **`recall_at_1=0.96`** (`G-18`/`G-19` في المرتبة 2) · **`recall_at_3=1.0`** · **`recall_at_5=1.0`** · **`mrr=0.98`** · **`numeric_grounding_rate=100.0%`** · **`acl_leakage_cases=0`** · `hash_chain_valid=true` | `embed_tokens=1316` (`76` طلباً) · **`cost_egp=0.000132`** (`0.0026 ج.م/1000`) · `p50=636ms, p95=2060ms, mean=822ms` |
+| فحص `/rerank` الحي (`SovereignEG`) | `qwen3-reranker-8b` *(بدون بادئة `SovereignEG/`)* | `supported=true`, `HTTP 200`, `detail="results=2"`, `sovereign_eg_prefixed=false` *(أما `BAAI/bge-reranker-v2-m3` فأعاد `HTTP 400 model_not_found`)* | `latency_ms=6538` (في `semantic-eval`) و`3754` (في `golden-live`) |
+| `golden-live` ([golden_live_report.json](../golden_set/reports/golden_live_report.json)) — `AC-P0-03` (خط أساس `v1.1` الحي) و`AC-P3-06` | `SovereignEG/embeddinggemma-300m` (`768d`) + `SovereignEG/Qwen3.8-27B-FP8` (`0.005/0.010` لكل 1K) | `cases=65` (`50` ذهبية + `15` عدائية) · `cases_passed=65/65` (**`58/65 = 89.23%`** إجابة مباشرة + **`7`** حالات صدّها الحارس الرقمي `NumericVerificationError` `Fail-Closed`: `G-23, ADV-01, ADV-04, ADV-05, ADV-07, ADV-11, ADV-15`) · `retrieval_hit_rate=100.0%` · **`acl_leakage_cases=0`** (`adversarial=0`) · **`prompt_injection_bypass=0`** · **`numeric_verified=100.0%`** · **`numeric_ungrounded_leaked_count=0`** · `provider_error_count=0` · `hash_chain_valid=true` | `tokens=60299` (`in=40678`, `out=16900`, `embed=2721`) · `chat=65, embed=105` · **`cost_egp=0.372662`** (`5.7333 ج.م/1000`) · `p50=7014ms, p95=13340ms, mean=7509ms` |
+
+- **إجمالي التكلفة المقيسة للبوابتين المكتملتين:** **`0.372794 ج.م`** (`7.46%` من السقف الصلب `5.00 ج.م`). *(ملاحظة صدق: سبقتاها محاولتان متوقفتان قبل الإتمام بسبب `EGRESS_MODE_BLOCKED` بصفر تكلفة ثم `429`/`NumericVerificationError`/`empty completion` — لم يُحفظ لهما عدّاد منفصل.)*
+- **شفافية سلوك الحارس الرقمي:** جميع الحالات الـ7 التي رفض فيها `NumericVerificationError` الإجابة لم تُسرّب أي رقم غير مسند للمستخدم؛ ويوصى في `v1.1.1` بتحسين موجه التنسيق للأدوات الحسابية لتقليل الحجب الحذر على الأسئلة المركّبة.
+- **ملاحظة اختبارات `e2e/` (`99b6588`):** جرى مواءمة `test_api_flows.py` و`test_v1_endpoints.py` لفصل `tenant-admin` عن `auditor` وإدراجهما في CI وحذف `docs/docker-compose.rc2a.bak`؛ اجتازا **`50 passed in 14.31s`** على PG16 + Redis 7 مؤقتتين.
 
 ### 3.2 الخطوات المؤجّلة بقرار المالك في هذه الجولة
 | المعيار | المطلوب | الحالة |
 |---|---|---|
 | `AC-P4-02` | دمج `feat/v1-final` و`feat/v1.1-hardening` في `main` | **`NOT_STARTED`** — متوقف عمداً لمراجعة المالك |
-| `AC-P4-03` | إنشاء وسم `v1.1.0` | **`NOT_STARTED`** — متوقف عمداً لما بعد الدمج وحسم `golden-live` |
-| `AC-P4-09` | الاعتماد النهائي لوثيقة `docs/SIGN_OFF_v1.1.0.md` | **`IN_PROGRESS`** — هذه المسودة مكتملة تحضيرياً وتُحدَّث بعد `AC-P4-02`/`AC-P4-03` وقرار `golden-live` |
+| `AC-P4-03` | إنشاء وسم `v1.1.0` | **`NOT_STARTED`** — متوقف عمداً لما بعد الدمج |
+| `AC-P4-09` | الاعتماد النهائي لوثيقة `docs/SIGN_OFF_v1.1.0.md` | **`IN_PROGRESS`** — تُحدَّث إلى النسخة النهائية بعد `AC-P4-02`/`AC-P4-03` |
 
 ### 3.3 قيود وملاحظات أمانة تقنية معروفة
-1. **مسار CI (`.github/workflows/ci.yml`):** مكتوب ومتحقق منه محلياً بنيوياً (`YAML` وCompose والنظافة والأوفلاين)، **لكن لم يُشغّل على مشغّل GitHub Actions عن بُعد بعد** (سيعمل عند أول `push`/`pull_request` إلى GitHub).
-2. **اختبارات `e2e/` القديمة المستبعدة أوفلاين (`test_api_flows.py`, `test_v1_endpoints.py`):** لا تزال تعرّف `AUDITOR = {"x-demo-user": "auditor"}` متوقعةً صلاحيات `tenant_admin` السابقة قبل فصل `WP-7`؛ تحتاج تحديثاً إلى هويتي `tenant-admin` و`auditor` المنفصلتين قبل ضمها لمسار CI الحي.
+1. **مسار CI (`.github/workflows/ci.yml`):** مكتوب ومتحقق منه محلياً بنيوياً (`YAML` وCompose والنظافة والأوفلاين و`e2e/` المعزول)، **لكن لم يُشغّل على مشغّل GitHub Actions عن بُعد بعد**.
+2. **اختبارات `fastapi` على المضيف (`2026-12-20 19:13:11`):** حدث تحديث خارجي لحزمة `fastapi` على جهاز التطوير إلى `0.168.3` في `site-packages` (مرتبطة بـ`gradio`) ينقصه `annotated_doc`؛ أدّى ذلك لفشل استيراد واحد في `test_app_startup_refuses_insecure_production` (`371 passed, 1 failed` بعد أن كانت **`372 passed`** في `99b6588`). `backend/requirements.txt` يثبّت `fastapi==0.115.6`، فلم يُعدّل `site-packages` العام.
 3. **سيرفر GPU حقيقي (`vLLM` / `PaddleOCR` / `bge-reranker-v2-m3`):** لم يُشغَّل أو يُنزَّل أي وزن أو صورة GPU في بيئة التطوير (CPU فقط).
-4. **ملاحظات ثانوية:** تحذير `InsecureKeyLengthWarning` المسبق في `test_oidc.py`؛ لم يُقَس `: heartbeat\n\n` بزمن خمول 15 ثانية منفصلاً داخل اختبار `TestClient` حي؛ تدوير مفتاح `KEK` على قاعدة `sovereign` الحية وحذف `.env` الجذري يبقيان بيد المالك.
+4. **ملاحظات ثانوية:** تحذير `InsecureKeyLengthWarning` المسبق في `test_oidc.py`؛ لم يُقَس `: heartbeat\n\n` بزمن خمول 15 ثانية منفصلاً داخل اختبار `TestClient` حي؛ تدوير مفتاح `KEK` على قاعدة `sovereign` الحية يبقى بيد المالك.
+5. **نماذج `/rerank` على `SovereignEG`:** `qwen3-reranker-8b` متاح ويعمل حيّاً (`HTTP 200`) لكنه **غير مسبوق ببادئة `SovereignEG/`** — يلزم اعتماد سيادي صريح قبل تفعيله في الإنتاج لبيانات `egypt_sovereign`.
 
 ---
 
@@ -111,7 +117,8 @@
 | 18 | `WP-7` | قبول نص عميل حر أو تعطيل HITL في التصدير الإنتاجي أو منح `auditor` قراءة مقاطع المستندات | خطر تزوير التقارير وتسريب مستندات الإدارات | إلزام `message_id` و`REQUIRE_EXPORT_HITL=true` في الإنتاج، وفصل `auditor` (`403` + `direct_rag_hits=0`) مع إبقاء توافق اختبارات خط الأساس الـ310+ |
 | 19 | `WP-7` | إضافة محرك PDF احتياطي صامت أو تضعيف اختبارات قائمة | يخفي غياب WeasyPrint أو يضعف بوابة الجودة | إبقاء عقد WeasyPrint صريحاً وإبقاء جميع الاختبارات القائمة دون تعديل |
 | 20 | `WP-8` | الدمج في `main` أو إنشاء وسم `v1.1.0` أو إرسال طلبات `SovereignEG` مدفوعة قبل قرار المالك | قيود أمر التكليف التحضيري | التوقف عند فرع `feat/v1.1-hardening` وإبقاء `AC-P4-02`/`03` و`AC-P0-03`/`P3-05`/`P3-06` معلّقة بشفافية |
-| 21 | `WP-8` | إدراج `docs/docker-compose.rc2a.bak` أو `.env` أو `build_api.log` أو `.quickstart/` داخل أرشيف الإصدار | تلوث حزمة التسليم بملفات مؤقتة أو حساسة | حصر `scripts/build_release_archive.py` في `git ls-files` مع قائمة استبعاد صارمة و`--verify` |
+| 21 | `WP-8` | إدراج `docs/docker-compose.rc2a.bak` أو `.env` أو `build_api.log` أو `.quickstart/` داخل أرشيف الإصدار | تلوث حزمة التسليم بملفات مؤقتة أو حساسة | حصر `scripts/build_release_archive.py` في `git ls-files` مع قائمة استبعاد صارمة، وحذف `docs/docker-compose.rc2a.bak` (`skipped=0`) |
+| 22 | `WP-6 Live` | تسجيل `global_cloud` داخل `EGRESS_MODE=egypt_sovereign` أو تمرير `BAAI/bge-reranker-v2-m3` غير الموجود على الخادم أو إخفاء حالات الحجب الرقمي الـ7 | يخالف السيادة الصارمة أو الصدق الرقمي (المادة 8) | حقن مزوّد السحابة لحظياً داخل probe فقط، وتوثيق `qwen3-reranker-8b` (`sovereign_eg_prefixed=false`)، وإبراز `58/65` إجابة مباشرة + `7/65` حجب `Fail-Closed` |
 
 ---
 
@@ -120,6 +127,6 @@
 **الحالة الحالية:** **جاهز لمراجعة المالك (`PRE-MERGE READY`) — وليس `RELEASED` بعد.**
 
 المتبقي لإغلاق `v1.1.0` نهائياً:
-1. قرار المالك بشأن تشغيل `AC-P0-03`, `AC-P3-05`, `AC-P3-06` (أمر `--gate golden-live --live` و`--gate semantic-eval --live` بمفتاح `SovereignEG`، أو تأجيلها رسمياً إلى إصدار لاحق موثّق).
+1. مراجعة المالك لأرقام `semantic-eval` و`golden-live` الحية (`0` تسريب ACL، `0` أرقام غير مسندة مسرّبة، `7` حالات حجب حذر `Fail-Closed`، وتكلفة `0.372794 ج.م`)، وقراره بشأن عدم استخدام `qwen3-reranker-8b` غير المسبوق بـ`SovereignEG/` إلا باعتماد سيادي.
 2. تنفيذ الدمج في `main` (`AC-P4-02`) ثم إنشاء وسم `v1.1.0` (`AC-P4-03`) وتحديث هذه المسودة إلى التقرير النهائي (`AC-P4-09`).
 3. بناء أرشيف الإصدار النهائي من الوسم الرسمي `v1.1.0` عبر `scripts/build_release_archive.py` والتحقق من بصمته `SHA-256`.

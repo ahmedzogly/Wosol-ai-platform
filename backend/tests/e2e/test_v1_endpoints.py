@@ -1,22 +1,82 @@
 """E2E: نقاط نهاية WP-3 الحقيقية (HITL، SQL قراءة فقط، تصدير Excel/PDF)."""
 from __future__ import annotations
 
+import hashlib
 import io
 import re
+import socket
 
 import pytest
 from fastapi.testclient import TestClient
 
+import app as app_mod
 from app import app
 
-ADMIN = {"x-demo-user": "auditor"}      # tenant_admin + auditor
+ADMIN = {"x-demo-user": "tenant-admin"}
+AUDITOR = {"x-demo-user": "auditor"}
 USER = {"x-demo-user": "fin-user"}
+
+
+class _StubEmbedder:
+    """Deterministic 768d test embedder for isolated E2E pipeline checks (not semantic eval)."""
+
+    model_id = "embeddinggemma-300m"
+    dim = 768
+
+    def _vec(self, text: str) -> list[float]:
+        vec = [0.0] * self.dim
+        for tok in (text or "").split():
+            idx = int(hashlib.sha256(tok.encode("utf-8")).hexdigest()[:8], 16) % self.dim
+            vec[idx] += 1.0
+        norm = sum(v * v for v in vec) ** 0.5 or 1.0
+        return [v / norm for v in vec]
+
+    def embed_documents(self, texts, *, tenant_id=None):
+        return [self._vec(t) for t in texts]
+
+    def embed_query(self, text, *, tenant_id=None):
+        return self._vec(text)
+
+
+class _StubDiscovery:
+    """Offline discovery stub preventing paid/external HTTP calls in E2E tests."""
+
+    def list_models(self, url, api_key, extra_headers):
+        return ([{"id": "SovereignEG/Qwen3.8-27B-FP8", "capabilities": ["tools", "json"]}], 1.0)
+
+    def chat_probe(self, url, api_key, model):
+        return {"ok": True, "status": 200, "json": {}}
 
 
 @pytest.fixture(scope="module")
 def client():
-    with TestClient(app) as c:
-        yield c
+    state = app_mod.STATE
+    prev_embedder = state.rag.embedder
+    prev_narrator = state.agent.narrator
+    prev_egress = state.gateway.egress_mode
+    prev_transport = state.gateway._transport
+    prev_resolver = state.gateway._resolver
+
+    def _test_resolver(host, *args, **kwargs):
+        if host == "backend.sovereigneg.com":
+            return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 443))]
+        return socket.getaddrinfo(host, *args, **kwargs)
+
+    state.rag.embedder = _StubEmbedder()
+    state.agent.narrator = None
+    state.gateway.egress_mode = "restricted"
+    state.gateway._transport = _StubDiscovery()
+    state.gateway._resolver = _test_resolver
+
+    try:
+        with TestClient(app) as c:
+            yield c
+    finally:
+        state.rag.embedder = prev_embedder
+        state.agent.narrator = prev_narrator
+        state.gateway.egress_mode = prev_egress
+        state.gateway._transport = prev_transport
+        state.gateway._resolver = prev_resolver
 
 
 # --------------------------------- HITL ----------------------------------
@@ -283,6 +343,20 @@ def test_sql_endpoint_requires_privileged_role(client):
     r = client.post("/v1/tools/sql", headers=USER,
                     json={"sql": "SELECT * FROM v_documents_public"})
     assert r.status_code == 403
+
+
+def test_auditor_cannot_read_content_or_mutate_documents(client):
+    assert client.post("/v1/search", json={"query": "إجازة", "top_k": 5}, headers=AUDITOR).status_code == 403
+    assert client.post("/v1/chat", json={"message": "ما هي الإجازة؟"}, headers=AUDITOR).status_code == 403
+    assert client.post("/v1/export", json={"format": "xlsx", "answer": "x"}, headers=AUDITOR).status_code == 403
+    assert _upload(client, headers=AUDITOR).status_code == 403
+    assert client.post("/v1/admin/providers", headers=AUDITOR, json=NEW_PROVIDER).status_code == 403
+    docs = client.get("/v1/documents", headers=AUDITOR)
+    assert docs.status_code == 200
+    for item in docs.json():
+        assert "content" not in item and "snippet" not in item
+    assert client.get("/v1/audit/entries?limit=5", headers=AUDITOR).status_code == 200
+    assert client.get("/v1/audit/verify", headers=AUDITOR).json()["valid"] is True
 
 
 def test_export_enforces_hitl_when_policy_enabled(client, monkeypatch):

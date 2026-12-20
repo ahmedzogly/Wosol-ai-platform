@@ -212,6 +212,19 @@ jobs:
       - name: Verify WP-6 OCR/Reranker/Numbering tests
         run: python -m pytest -v backend/tests/rag/test_wp6_ocr_rerank_numbering.py
 
+      - name: Run aligned API E2E suites against PostgreSQL 16 + Redis 7
+        env:
+          DATABASE_DSN: postgresql://postgres:ci-test-pg-password@127.0.0.1:55432/sovereign_test
+          REDIS_URL: redis://127.0.0.1:56379/0
+          PROVIDER_KEY_ENC_KEY: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
+          EGRESS_MODE: restricted
+          APP_ENV: development
+          DEMO_AUTH_ENABLED: "true"
+        run: |
+          python -m pytest -v \
+            backend/tests/e2e/test_api_flows.py \
+            backend/tests/e2e/test_v1_endpoints.py
+
   frontend-build:
     name: Frontend Typecheck & Production Build
     runs-on: ubuntu-latest

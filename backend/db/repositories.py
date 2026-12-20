@@ -657,9 +657,169 @@ class HitlRepo:
                 (req.id, req.tenant_id, req.tool, json.dumps(payload, ensure_ascii=False),
                  req_uid, dec_uid, db_state, req.decision_note, expires_dt, created_dt))
 
-    def load_all(self) -> list[Any]:
+    def _row_to_request(self, r: dict[str, Any]) -> Any:
         from agents.hitl import ApprovalRequest, HitlState
 
+        payload = dict(r.get("payload") or {})
+        db_state = r["state"]
+        is_consumed = bool(r.get("consumed_at") is not None or payload.get("_consumed"))
+        if db_state == "approved" and is_consumed:
+            state = HitlState.CONSUMED
+        else:
+            state = {
+                "requested": HitlState.PENDING,
+                "approved": HitlState.APPROVED,
+                "rejected": HitlState.REJECTED,
+                "expired": HitlState.EXPIRED,
+            }.get(db_state, HitlState.PENDING)
+        executed_at = (
+            r["consumed_at"].timestamp() if r.get("consumed_at") is not None
+            else payload.get("executed_at")
+        )
+        return ApprovalRequest(
+            id=str(r["id"]),
+            tool=r["action_type"],
+            arguments=dict(payload.get("arguments") or {}),
+            requested_by=str(payload.get("requested_by") or r.get("req_subject") or r.get("requested_by") or "unknown"),
+            tenant_id=str(r["tenant_id"]),
+            reason=str(payload.get("reason") or ""),
+            state=state,
+            created_at=r["created_at"].timestamp() if r.get("created_at") else 0.0,
+            decided_at=payload.get("decided_at"),
+            decided_by=payload.get("decided_by") or r.get("dec_subject"),
+            decision_note=str(r.get("decision_note") or ""),
+            executed_at=executed_at,
+        )
+
+    def get_one(self, request_id: str) -> Any | None:
+        with self.f.connection() as conn, conn.cursor() as cur:
+            cur.execute("""
+                SELECT r.*, u1.subject AS req_subject, u2.subject AS dec_subject
+                FROM hitl_requests r
+                LEFT JOIN app_users u1 ON u1.id = r.requested_by
+                LEFT JOIN app_users u2 ON u2.id = r.decided_by
+                WHERE r.id = %s""", (request_id,))
+            row = cur.fetchone()
+        return self._row_to_request(row) if row else None
+
+    def list_pending(self, tenant_id: str | None = None) -> list[Any]:
+        with self.f.connection() as conn, conn.cursor() as cur:
+            if tenant_id is None:
+                cur.execute("""
+                    SELECT r.*, u1.subject AS req_subject, u2.subject AS dec_subject
+                    FROM hitl_requests r
+                    LEFT JOIN app_users u1 ON u1.id = r.requested_by
+                    LEFT JOIN app_users u2 ON u2.id = r.decided_by
+                    WHERE r.state = 'requested' AND r.consumed_at IS NULL AND r.expires_at > now()
+                    ORDER BY r.created_at ASC""")
+            else:
+                cur.execute("""
+                    SELECT r.*, u1.subject AS req_subject, u2.subject AS dec_subject
+                    FROM hitl_requests r
+                    LEFT JOIN app_users u1 ON u1.id = r.requested_by
+                    LEFT JOIN app_users u2 ON u2.id = r.decided_by
+                    WHERE r.tenant_id = %s AND r.state = 'requested'
+                      AND r.consumed_at IS NULL AND r.expires_at > now()
+                    ORDER BY r.created_at ASC""", (tenant_id,))
+            rows = cur.fetchall()
+        return [self._row_to_request(r) for r in rows]
+
+    def decide_atomic(
+        self,
+        request_id: str,
+        *,
+        approver: str,
+        approve: bool,
+        note: str,
+        allow_self_approval: bool,
+    ) -> Any:
+        from agents.hitl import HitlError
+
+        target_state = "approved" if approve else "rejected"
+        now_ts = time.time()
+        with self.f.transaction() as conn, conn.cursor() as cur:
+            cur.execute("""
+                SELECT r.*, u1.subject AS req_subject, u2.subject AS dec_subject
+                FROM hitl_requests r
+                LEFT JOIN app_users u1 ON u1.id = r.requested_by
+                LEFT JOIN app_users u2 ON u2.id = r.decided_by
+                WHERE r.id = %s
+                FOR UPDATE OF r""", (request_id,))
+            current = cur.fetchone()
+            if current is None:
+                raise HitlError("طلب الموافقة غير موجود.")
+            if current["state"] != "requested":
+                raise HitlError(f"لا يمكن البت في طلب بحالة {current['state']}.")
+            if current["expires_at"] is not None and current["expires_at"] <= datetime.now(timezone.utc):
+                cur.execute("UPDATE hitl_requests SET state = 'expired' WHERE id = %s", (request_id,))
+                raise HitlError("انتهت صلاحية طلب الموافقة.")
+            payload = dict(current.get("payload") or {})
+            requested_by = str(payload.get("requested_by") or current.get("req_subject") or current.get("requested_by") or "")
+            if not allow_self_approval and approver == requested_by:
+                raise HitlError("لا يُسمح بالموافقة الذاتية (فصل المهام).")
+            dec_uid = self._ensure_user(cur, str(current["tenant_id"]), approver)
+            payload["decided_by"] = approver
+            payload["decided_at"] = now_ts
+            cur.execute("""
+                UPDATE hitl_requests
+                   SET state = %s,
+                       decided_by = %s,
+                       decision_note = %s,
+                       payload = %s
+                 WHERE id = %s AND state = 'requested'
+                 RETURNING *""",
+                (target_state, dec_uid, note, json.dumps(payload, ensure_ascii=False), request_id))
+            updated = cur.fetchone()
+            updated["req_subject"] = current.get("req_subject")
+            updated["dec_subject"] = approver
+        return self._row_to_request(updated)
+
+    def consume_atomic(self, request_id: str, *, actor: str) -> Any:
+        """Atomically claim a single approved HITL request in PostgreSQL (zero double-execution)."""
+        from agents.hitl import HitlError
+
+        with self.f.transaction() as conn, conn.cursor() as cur:
+            cur.execute("""
+                SELECT tenant_id, state, consumed_at, expires_at, payload
+                  FROM hitl_requests
+                 WHERE id = %s""", (request_id,))
+            meta = cur.fetchone()
+            if meta is None:
+                raise HitlError("طلب الموافقة غير موجود.")
+            actor_uid = self._ensure_user(cur, str(meta["tenant_id"]), actor)
+            cur.execute("""
+                UPDATE hitl_requests
+                   SET consumed_at = now(),
+                       consumed_by = %s,
+                       payload = jsonb_set(
+                           jsonb_set(COALESCE(payload, '{}'::jsonb), '{_consumed}', 'true'::jsonb),
+                           '{executed_at}', to_jsonb(extract(epoch FROM now()))
+                       )
+                 WHERE id = %s
+                   AND state = 'approved'
+                   AND consumed_at IS NULL
+                   AND COALESCE((payload->>'_consumed')::boolean, FALSE) = FALSE
+                   AND expires_at > now()
+                RETURNING *""", (actor_uid, request_id))
+            consumed = cur.fetchone()
+            if consumed is None:
+                # Re-read under conflict to emit an exact Arabic rejection reason.
+                cur.execute("SELECT state, consumed_at, expires_at, payload FROM hitl_requests WHERE id = %s",
+                            (request_id,))
+                latest = cur.fetchone()
+                if latest is None:
+                    raise HitlError("طلب الموافقة غير موجود.")
+                latest_payload = dict(latest.get("payload") or {})
+                if latest.get("consumed_at") is not None or latest_payload.get("_consumed"):
+                    raise HitlError("تم استهلاك هذه الموافقة مسبقاً (استخدام لمرة واحدة فقط).")
+                if latest["state"] == "expired" or (
+                    latest.get("expires_at") is not None and latest["expires_at"] <= datetime.now(timezone.utc)
+                ):
+                    raise HitlError("انتهت صلاحية طلب الموافقة ولا يمكن تنفيذه.")
+                raise HitlError(f"لا يمكن التنفيذ؛ حالة الطلب الحالية ({latest['state']}) وليست معتمدة.")
+        return self._row_to_request(consumed)
+
+    def load_all(self) -> list[Any]:
         with self.f.connection() as conn, conn.cursor() as cur:
             cur.execute("""
                 SELECT r.*, u1.subject AS req_subject, u2.subject AS dec_subject
@@ -668,31 +828,4 @@ class HitlRepo:
                 LEFT JOIN app_users u2 ON u2.id = r.decided_by
                 ORDER BY r.created_at ASC""")
             rows = cur.fetchall()
-        out: list[ApprovalRequest] = []
-        for r in rows:
-            payload = dict(r.get("payload") or {})
-            db_state = r["state"]
-            if db_state == "approved" and payload.get("_consumed"):
-                state = HitlState.CONSUMED
-            else:
-                state = {
-                    "requested": HitlState.PENDING,
-                    "approved": HitlState.APPROVED,
-                    "rejected": HitlState.REJECTED,
-                    "expired": HitlState.EXPIRED,
-                }.get(db_state, HitlState.PENDING)
-            out.append(ApprovalRequest(
-                id=str(r["id"]),
-                tool=r["action_type"],
-                arguments=dict(payload.get("arguments") or {}),
-                requested_by=str(payload.get("requested_by") or r.get("req_subject") or r.get("requested_by") or "unknown"),
-                tenant_id=str(r["tenant_id"]),
-                reason=str(payload.get("reason") or ""),
-                state=state,
-                created_at=r["created_at"].timestamp() if r.get("created_at") else 0.0,
-                decided_at=payload.get("decided_at"),
-                decided_by=payload.get("decided_by") or r.get("dec_subject"),
-                decision_note=str(r.get("decision_note") or ""),
-                executed_at=payload.get("executed_at"),
-            ))
-        return out
+        return [self._row_to_request(r) for r in rows]

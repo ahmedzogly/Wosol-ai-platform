@@ -1,0 +1,89 @@
+{
+  "agent_id": "Agent-04",
+  "phase": "P2",
+  "package": "WP-5",
+  "branch": "feat/v1.1-hardening",
+  "deliverables": [
+    "infra/migrations/006_model_routes_and_hitl.sql: idempotent migration adding consumed_at/consumed_by columns and index on hitl_requests without altering frozen hitl_state enum, normalizing legacy SovereignEG short model names, and permanently seeding official SovereignEG/Qwen3.8-27B-FP8 (chat_reasoning/chat_fast 0.005/0.010 EGP per 1k) and SovereignEG/embeddinggemma-300m routes in model_routes; wired into docker-compose.yml and scripts/validate_compose.py",
+    "backend/verification/number_gate.py: deterministic NumberGateStream releasing non-numeric Arabic text immediately, buffering Latin/Arabic-Indic/Persian digits and adjacent units, validating against normalized retrieved/tool sources while preserving original display text, and aborting with StreamNumberViolation before any ungrounded digit leaks",
+    "backend/gateway/engine.py: added HttpDiscovery.chat_stream() (stream=True SSE parser) and SovereignModelGateway.stream_text() with two-phase WP-4 budget reservation/settlement/release, RedisStateSync Pub/Sub invalidation with atomic snapshot reload, and removed silent in-memory route derivation when PostgreSQL repo is active",
+    "backend/agents/narrator.py and backend/agents/graph.py: added GatewayNarrator.narrate_stream() and streaming execution through NumberGateStream with immediate Arabic error abort on hallucination plus mandatory final NumericVerifier check before emitting done",
+    "backend/common/redis_client.py and backend/common/state_sync.py: zero-dependency stdlib RESP2 Redis client and RedisStateSync Pub/Sub invalidation listener/publisher compatible with air-gapped deployments",
+    "backend/common/tenant_rate_limit.py: moved per-tenant token bucket to Redis atomic Lua EVAL using server clock (closing WP-1 tech debt) with fail-closed behavior by default when Redis is unavailable",
+    "backend/db/repositories.py and backend/agents/hitl.py: PostgreSQL-authoritative HitlRepo with atomic decide_atomic() and consume_atomic() (UPDATE ... WHERE state='approved' AND consumed_at IS NULL AND expires_at > now() RETURNING *) and Arabic error messages",
+    "backend/app.py: replaced list(STATE.agent.run(...)) with non-blocking async SSE /v1/chat/stream via asyncio.Queue and 15s idle heartbeat, wired RedisStateSync and TenantRateLimiter.from_env(), and converted HITL/export hot routes to async def with asyncio.to_thread()",
+    "backend/tests/agents/test_number_gate_stream.py and backend/tests/integration/test_wp5_stack.py and backend/tests/integration/conftest.py: full unit and isolated PG16+Redis+streaming HTTP mock test coverage",
+    "docs/V1.1_HARDENING_TRACKER.md: closed AC-P2-06 through AC-P2-10, closed P2 (10/10 = 100.00%), updated overall progress to 28/53 = 52.83%, checked WP-5 sign-off box, and appended Progress Log entry"
+  ],
+  "contracts_touched": [],
+  "tests_passed": true,
+  "test_summary": {
+    "wp5_integration_pg16_redis": "6 passed in 51.28s (0 failed) against isolated pgvector/pgvector:pg16 (127.0.0.1:55433) and redis:7-alpine (127.0.0.1:56379) plus local streaming HTTP mock",
+    "offline_pytest": "333 passed, 2 deselected, 1 warning in 7.46s; WeasyPrint DLL runtime enabled; pre-existing JWT InsecureKeyLengthWarning only",
+    "validate_compose": "sovereign-lite 4/4, enterprise-full 7/7, gpu-local 5/5; compose سليم",
+    "migration_idempotency": "006_model_routes_and_hitl.sql applied twice with ON_ERROR_STOP=1 against isolated PG16; second run produced UPDATE 0 / INSERT 0 0 and already exists notices cleanly"
+  },
+  "measurements": {
+    "sse_ttfb": {
+      "raw_output": "WP5_SSE_TTFB=ttfb_ms=20.64,total_ms=931.62,ratio_pct=2.22,chunks=8",
+      "ttfb_ms": 20.64,
+      "total_ms": 931.62,
+      "ratio_pct": 2.22,
+      "gate": "< 20%",
+      "passed": true
+    },
+    "number_gate_stream": {
+      "real_http_hallucination_blocked": true,
+      "zero_leakage": true,
+      "upstream_connection_aborted_on_violation": true,
+      "arabic_indic_digits_verified_preserving_original": true,
+      "unit_mismatch_blocked": true
+    },
+    "redis_pubsub_sync": {
+      "raw_output": "WP5_REDIS_SYNC_MS=169.24",
+      "sync_ms": 169.24,
+      "gate": "<= 5000 ms",
+      "passed": true
+    },
+    "shared_redis_rate_limiter": {
+      "raw_output": "WP5_SHARED_RL=tenant_a_allowed=6,tenant_a_denied=4,tenant_b_allowed=6,burst=6",
+      "burst": 6,
+      "tenant_a_allowed": 6,
+      "tenant_a_denied": 4,
+      "tenant_b_allowed": 6,
+      "fail_closed_when_redis_unavailable": true,
+      "passed": true
+    },
+    "hitl_atomic_concurrent": {
+      "raw_output": "WP5_HITL_CONCURRENT=attempts=12,succeeded=1,denied=11,executed_audits=1,denied_audits=11",
+      "processes": 2,
+      "threads_per_process": 6,
+      "attempts": 12,
+      "succeeded": 1,
+      "denied": 11,
+      "executed_audits": 1,
+      "denied_audits": 11,
+      "passed": true
+    }
+  },
+  "security_checks": {
+    "no_contracts_modified": true,
+    "live_sovereign_db_untouched": true,
+    "original_sovereign_ai_containers_healthy": true,
+    "infra_env_not_read_or_printed": true,
+    "no_sovereigneg_requests": true,
+    "isolated_pg16_and_redis_containers_removed": true,
+    "p3_not_started": true
+  },
+  "original_sovereign_containers_after_cleanup": [
+    "sovereign-ai-api-1 Up 39 hours (healthy)",
+    "sovereign-ai-frontend-1 Up 39 hours (healthy)",
+    "sovereign-ai-postgres-1 Up 45 hours (healthy)",
+    "sovereign-ai-redis-1 Up 46 hours (healthy)"
+  ],
+  "progress": {
+    "P2": "10 / 10 = 100.00%",
+    "overall": "28 / 53 = 52.83%"
+  },
+  "ready_for_review": true
+}

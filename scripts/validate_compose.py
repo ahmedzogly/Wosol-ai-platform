@@ -119,6 +119,7 @@ def main() -> int:
         "003_documents_governance.sql",
         "004_reporting_views.sql",
         "005_budget_reservations.sql",
+        "006_model_routes_and_hitl.sql",
     )
     for index, filename in enumerate(migration_files, start=2):
         source = f"./infra/migrations/{filename}"

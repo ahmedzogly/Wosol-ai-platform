@@ -16,8 +16,20 @@ BACKEND = ROOT / "backend" if (ROOT / "backend").is_dir() else ROOT
 sys.path.insert(0, str(BACKEND))
 
 WP4_TEST_DSN = os.getenv("WP4_TEST_DATABASE_DSN")
-DSN = WP4_TEST_DSN or os.getenv("DATABASE_DSN") or os.getenv("DB_DSN")
+WP5_TEST_DSN = os.getenv("WP5_TEST_DATABASE_DSN")
+DSN = WP5_TEST_DSN or WP4_TEST_DSN or os.getenv("DATABASE_DSN") or os.getenv("DB_DSN")
 requires_pg = pytest.mark.integration
+
+
+def _is_isolated_loopback(dsn_value: str) -> bool:
+    parsed = urlsplit(dsn_value)
+    if parsed.scheme not in {"postgres", "postgresql"} or parsed.path.lstrip("/") != "sovereign_test":
+        return False
+    if WP4_TEST_DSN is not None and parsed.hostname == "127.0.0.1" and parsed.port == 55432:
+        return True
+    if WP5_TEST_DSN is not None and parsed.hostname == "127.0.0.1" and parsed.port == 55433:
+        return True
+    return False
 
 
 @pytest.fixture(scope="session")
@@ -28,14 +40,11 @@ def dsn() -> str:
     common = (parsed.scheme in {"postgres", "postgresql"}
               and parsed.path.lstrip("/") == "sovereign_test")
     service_dsn = parsed.hostname == "postgres" and parsed.port in (None, 5432)
-    isolated_loopback_dsn = (
-        WP4_TEST_DSN is not None and parsed.hostname == "127.0.0.1"
-        and parsed.port == 55432
-    )
+    isolated_loopback_dsn = _is_isolated_loopback(DSN)
     if not common or not (service_dsn or isolated_loopback_dsn):
         raise RuntimeError(
-            "رفض الاختبار: يلزم postgres/sovereign_test أو WP4_TEST_DATABASE_DSN "
-            "على 127.0.0.1:55432 للحاوية المعزولة")
+            "رفض الاختبار: يلزم postgres/sovereign_test أو WP4/WP5 isolated loopback DSN "
+            "على 127.0.0.1:55432 أو 127.0.0.1:55433 للحاوية المعزولة")
     return DSN
 
 
@@ -54,11 +63,9 @@ def fresh_database(dsn):
             raise RuntimeError(f"يتطلب الاختبار PostgreSQL 16؛ الإصدار الفعلي={server['version']}")
         cur.execute("SELECT to_regclass('public.audit_log') AS audit_log")
         if cur.fetchone()["audit_log"] is None:
-            parsed = urlsplit(dsn)
-            if not (WP4_TEST_DSN is not None and parsed.hostname == "127.0.0.1"
-                    and parsed.port == 55432):
+            if not _is_isolated_loopback(dsn):
                 raise RuntimeError(
-                    "مخطط sovereign_test غير مهيأ؛ أرفض إنشاء مخطط على أي قاعدة غير حاوية WP-4")
+                    "مخطط sovereign_test غير مهيأ؛ أرفض إنشاء مخطط على أي قاعدة غير حاوية الاختبار المعزولة")
             cur.execute("CREATE EXTENSION IF NOT EXISTS vector")
             contract = (ROOT / "contracts" / "db_schema.sql").read_text(encoding="utf-8")
             contract_sql = "\n".join(

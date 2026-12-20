@@ -10,10 +10,12 @@ backend/app.py  ·  Agent 00 (تجميع) + Agent 02/03/04/05 (ملكية الم
 """
 from __future__ import annotations
 
+import asyncio
 import base64
 import json
 import os
-from typing import Any, Iterator, NoReturn
+import threading
+from typing import Any, AsyncIterator, NoReturn
 
 from fastapi import (Depends, FastAPI, File, Form, HTTPException, Request,
                      Response, UploadFile)
@@ -80,13 +82,23 @@ class AppState:
         def append_gateway_audit(rec: dict[str, Any]) -> None:
             self.ledger.append(**self._audit_fields(rec))
 
+        self.state_sync = None
+        redis_url = os.getenv("REDIS_URL", "").strip()
+        if redis_url:
+            from common.state_sync import RedisStateSync
+
+            self.state_sync = RedisStateSync(redis_url)
+
         self.gateway = SovereignModelGateway(
             self.kek,
             audit_sink=append_gateway_audit,
             allow_private_hosts=self.allow_private_hosts,
             repo=self.pg.providers,
+            state_sync=self.state_sync,
             egress_mode=os.getenv("EGRESS_MODE", "air_gapped"),
         )
+        if self.state_sync is not None:
+            self.state_sync.start(lambda _payload: self.gateway.reload_from_repo())
         self.rag.embedder = SovereignEmbedder(
             self.gateway, model_id=EMBED_MODEL, expected_dim=EMBED_DIM, tenant_id=self.tenant_id)
         from agents.narrator import GatewayNarrator
@@ -141,7 +153,8 @@ STATE = AppState()
 STATE.startup_guard()
 
 # Enforce tenant quotas only after current_user has verified the identity.
-TENANT_RATE_LIMITER = TenantRateLimiter(rate_per_second=20, burst=40)
+TENANT_RATE_LIMITER = TenantRateLimiter.from_env(rate_per_second=20, burst=40)
+SSE_HEARTBEAT_SECONDS = float(os.getenv("SSE_HEARTBEAT_SECONDS", "15.0"))
 
 
 # --------------------------------------------------------------------------
@@ -504,7 +517,7 @@ def search(body: dict[str, Any], user: CurrentUser = Depends(current_user)) -> l
 
 # ------------------------------- Chat (SSE) -------------------------------
 @app.post("/v1/chat/stream", tags=["chat"])
-def chat_stream(body: dict[str, Any], user: CurrentUser = Depends(current_user)) -> StreamingResponse:
+async def chat_stream(body: dict[str, Any], user: CurrentUser = Depends(current_user)) -> StreamingResponse:
     message = str(body.get("message", "")).strip()
     if not message:
         raise HTTPException(status_code=422, detail="message is required")
@@ -522,38 +535,73 @@ def chat_stream(body: dict[str, Any], user: CurrentUser = Depends(current_user))
         raise HTTPException(status_code=422, detail={"code": "INVALID_POLICY",
                                                     "message": "مستوى السيادة المطلوب غير صالح."}) from exc
 
-    events: list[AgentEvent] = []
-    try:
-        with STATE.tracer.span("chat.request", tenant_id=user.tenant_id,
-                               requested_tier=tier):
-            events = list(STATE.agent.run(
-                message=message, ctx=user.acl_ctx, policies=STATE.policies_for(user.tenant_id),
-                tenant_id=user.tenant_id, requested_tier=tier,
-            ))
-    except ValueError as exc:
-        raise HTTPException(status_code=422, detail={"code": "INVALID_POLICY",
-                                                    "message": str(exc)}) from exc
-    except Exception as exc:  # noqa: BLE001 - لا نحوّل فشل قاعدة/بوابة إلى نجاح SSE
-        STATE.ledger.append(action=f"chat.request.error:{type(exc).__name__}",
-                            tenant_id=user.tenant_id,
-                            payload_digest=STATE._audit_fields({"reason": str(exc)})["payload_digest"])
-        raise HTTPException(status_code=503, detail={
-            "code": "CHAT_FAILED", "message": "تعذّر إكمال طلب المحادثة الآن؛ حاول مرة أخرى لاحقاً."
-        }) from exc
-    failure = next((event for event in events if event.type == "error"), None)
-    if failure is not None:
-        code = str(failure.data.get("code", "CHAT_FAILED"))
-        status = 422 if code == "NO_CONTEXT" else 503 if code in {
-            "NO_ELIGIBLE_PROVIDER", "EGRESS_MODE_BLOCKED", "RETRIEVAL_FAILED"} else 502
-        raise HTTPException(status_code=status, detail={"code": code,
-                                                        "message": failure.data.get("message", "فشل الطلب")})
+    policies = await asyncio.to_thread(STATE.policies_for, user.tenant_id)
+    loop = asyncio.get_running_loop()
+    queue: asyncio.Queue[AgentEvent | None] = asyncio.Queue()
+    stop_event = threading.Event()
+    _sentinel = None
 
-    def gen() -> Iterator[str]:
-        for ev in events:
-            yield f"event: {ev.type}\ndata: {json.dumps(ev.data, ensure_ascii=False)}\n\n"
+    def produce() -> None:
+        try:
+            with STATE.tracer.span("chat.request", tenant_id=user.tenant_id,
+                                   requested_tier=tier):
+                gen = STATE.agent.run(
+                    message=message, ctx=user.acl_ctx, policies=policies,
+                    tenant_id=user.tenant_id, requested_tier=tier,
+                )
+                try:
+                    for ev in gen:
+                        if stop_event.is_set():
+                            break
+                        loop.call_soon_threadsafe(queue.put_nowait, ev)
+                finally:
+                    close = getattr(gen, "close", None)
+                    if callable(close):
+                        close()
+        except ValueError as exc:
+            loop.call_soon_threadsafe(
+                queue.put_nowait,
+                AgentEvent("error", {"code": "INVALID_POLICY", "message": str(exc)}),
+            )
+        except Exception as exc:  # noqa: BLE001 - لا نحوّل فشل قاعدة/بوابة إلى نجاح SSE
+            STATE.ledger.append(
+                action=f"chat.request.error:{type(exc).__name__}",
+                tenant_id=user.tenant_id,
+                payload_digest=STATE._audit_fields({"reason": str(exc)})["payload_digest"],
+            )
+            loop.call_soon_threadsafe(
+                queue.put_nowait,
+                AgentEvent("error", {
+                    "code": "CHAT_FAILED",
+                    "message": "تعذّر إكمال طلب المحادثة الآن؛ حاول مرة أخرى لاحقاً.",
+                }),
+            )
+        finally:
+            loop.call_soon_threadsafe(queue.put_nowait, _sentinel)
 
-    return StreamingResponse(gen(), media_type="text/event-stream",
-                             headers={"X-Accel-Buffering": "no", "Cache-Control": "no-cache"})
+    worker = threading.Thread(target=produce, name="sse-chat-producer", daemon=True)
+    worker.start()
+
+    async def event_stream() -> AsyncIterator[str]:
+        heartbeat_interval = max(0.05, SSE_HEARTBEAT_SECONDS)
+        try:
+            while True:
+                try:
+                    item = await asyncio.wait_for(queue.get(), timeout=heartbeat_interval)
+                except asyncio.TimeoutError:
+                    yield ": heartbeat\n\n"
+                    continue
+                if item is None:
+                    break
+                yield f"event: {item.type}\ndata: {json.dumps(item.data, ensure_ascii=False)}\n\n"
+        finally:
+            stop_event.set()
+
+    return StreamingResponse(
+        event_stream(),
+        media_type="text/event-stream",
+        headers={"X-Accel-Buffering": "no", "Cache-Control": "no-cache"},
+    )
 
 
 class CalcBody(BaseModel):
@@ -770,44 +818,49 @@ class HitlDecisionBody(BaseModel):
 
 
 @app.post("/v1/hitl/requests", tags=["hitl"], status_code=201)
-def hitl_create(body: HitlRequestBody, user: CurrentUser = Depends(current_user)) -> dict[str, Any]:
+async def hitl_create(body: HitlRequestBody, user: CurrentUser = Depends(current_user)) -> dict[str, Any]:
     """إنشاء طلب موافقة بشرية لأي أداة ذات أثر خارجي."""
-    req = STATE.hitl.request(tool=body.tool, arguments=body.arguments,
-                             requested_by=user.user_id or "unknown",
-                             tenant_id=user.tenant_id, reason=body.reason)
+    req = await asyncio.to_thread(
+        STATE.hitl.request, tool=body.tool, arguments=body.arguments,
+        requested_by=user.user_id or "unknown",
+        tenant_id=user.tenant_id, reason=body.reason,
+    )
     return req.public()
 
 
 @app.get("/v1/hitl/requests", tags=["hitl"])
-def hitl_list(user: CurrentUser = Depends(current_user)) -> list[dict[str, Any]]:
-    return [r.public() for r in STATE.hitl.pending(tenant_id=user.tenant_id)]
+async def hitl_list(user: CurrentUser = Depends(current_user)) -> list[dict[str, Any]]:
+    rows = await asyncio.to_thread(STATE.hitl.pending, tenant_id=user.tenant_id)
+    return [r.public() for r in rows]
 
 
 @app.post("/v1/hitl/requests/{request_id}/approve", tags=["hitl"])
-def hitl_approve(request_id: str, body: HitlDecisionBody,
-                 user: CurrentUser = Depends(current_user)) -> dict[str, Any]:
+async def hitl_approve(request_id: str, body: HitlDecisionBody,
+                       user: CurrentUser = Depends(current_user)) -> dict[str, Any]:
     if not {"tenant_admin", "admin"} & set(user.roles):
         raise HTTPException(status_code=403, detail="approver role required")
     try:
-        req = STATE.hitl.get(request_id)
+        req = await asyncio.to_thread(STATE.hitl.get, request_id)
         if req.tenant_id != user.tenant_id:
             raise HTTPException(status_code=404, detail="request not found")
-        req = STATE.hitl.approve(request_id, approver=user.user_id or "unknown", note=body.note)
+        req = await asyncio.to_thread(
+            STATE.hitl.approve, request_id, approver=user.user_id or "unknown", note=body.note)
     except HitlError as exc:
         raise HTTPException(status_code=400, detail={"code": exc.code, "message": str(exc)}) from exc
     return req.public()
 
 
 @app.post("/v1/hitl/requests/{request_id}/reject", tags=["hitl"])
-def hitl_reject(request_id: str, body: HitlDecisionBody,
-                user: CurrentUser = Depends(current_user)) -> dict[str, Any]:
+async def hitl_reject(request_id: str, body: HitlDecisionBody,
+                      user: CurrentUser = Depends(current_user)) -> dict[str, Any]:
     if not {"tenant_admin", "admin"} & set(user.roles):
         raise HTTPException(status_code=403, detail="approver role required")
     try:
-        req = STATE.hitl.get(request_id)
+        req = await asyncio.to_thread(STATE.hitl.get, request_id)
         if req.tenant_id != user.tenant_id:
             raise HTTPException(status_code=404, detail="request not found")
-        req = STATE.hitl.reject(request_id, approver=user.user_id or "unknown", note=body.note)
+        req = await asyncio.to_thread(
+            STATE.hitl.reject, request_id, approver=user.user_id or "unknown", note=body.note)
     except HitlError as exc:
         raise HTTPException(status_code=400, detail={"code": exc.code, "message": str(exc)}) from exc
     return req.public()
@@ -849,11 +902,11 @@ class ExportBody(BaseModel):
 
 
 @app.post("/v1/export", tags=["export"])
-def export_report(body: ExportBody, user: CurrentUser = Depends(current_user)):
+async def export_report(body: ExportBody, user: CurrentUser = Depends(current_user)):
     """يُعيد ملفاً حقيقياً (xlsx/pdf) مع ختم سجل التدقيق في رأس الاستجابة."""
     from agents.exporters import ExportBundle, export
 
-    rows = STATE.ledger.to_rows(1, tenant_id=user.tenant_id)
+    rows = await asyncio.to_thread(STATE.ledger.to_rows, 1, tenant_id=user.tenant_id)
     seq = rows[0].get("seq") if rows else None
     digest = rows[0].get("entry_hash") if rows else None
     bundle = ExportBundle(title=body.title, tenant_id=user.tenant_id,
@@ -873,10 +926,11 @@ def export_report(body: ExportBody, user: CurrentUser = Depends(current_user)):
 
     if body.hitl_request_id:
         try:
-            req = STATE.hitl.get(body.hitl_request_id)
+            req = await asyncio.to_thread(STATE.hitl.get, body.hitl_request_id)
             if req.tenant_id != user.tenant_id or req.tool != "export":
-                raise HitlError("approval does not match tenant or export tool")
-            data, mime, filename = STATE.hitl.execute(
+                raise HitlError("طلب الموافقة لا يطابق المستأجر أو أداة التصدير.")
+            data, mime, filename = await asyncio.to_thread(
+                STATE.hitl.execute,
                 body.hitl_request_id,
                 runner=lambda _r: export(bundle, body.format, audit=STATE.ledger),
                 actor=user.user_id or "unknown",
@@ -884,7 +938,7 @@ def export_report(body: ExportBody, user: CurrentUser = Depends(current_user)):
         except HitlError as exc:
             raise HTTPException(status_code=403, detail={"code": exc.code, "message": str(exc)}) from exc
     else:
-        data, mime, filename = export(bundle, body.format, audit=STATE.ledger)
+        data, mime, filename = await asyncio.to_thread(export, bundle, body.format, audit=STATE.ledger)
     from urllib.parse import quote
     return Response(content=data, media_type=mime, headers={
         "Content-Disposition": f"attachment; filename*=UTF-8''{quote(filename)}",

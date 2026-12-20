@@ -87,6 +87,37 @@ class GatewayNarrator:
         self.last_model_name = out["model"]
         return _extract_text(out).strip()
 
+    def narrate_stream(self, *, message: str, context_blocks: list[str], tool_values: dict[str, str],
+                       task_profile: str, tenant_id: str, requested_tier: str, correction: str = ""):
+        """يبث رموز النص أولاً بأول عبر البوابة مع حفظ التكلفة وusage عند الإتمام."""
+        messages = self.build_messages(message=message, context_blocks=context_blocks,
+                                       tool_values=tool_values, correction=correction)
+        if not hasattr(self.gateway, "stream_text"):
+            text = self.narrate(message=message, context_blocks=context_blocks,
+                                tool_values=tool_values, task_profile=task_profile,
+                                tenant_id=tenant_id, requested_tier=requested_tier,
+                                correction=correction)
+            if text:
+                yield text
+            return
+
+        for event in self.gateway.stream_text(
+            task_profile=task_profile, messages=messages, requested_tier=requested_tier,
+            tenant_id=tenant_id, max_tokens=self.max_tokens, temperature=0.1,
+        ):
+            if event.get("done"):
+                self.last_usage = dict(event.get("usage") or {})
+                self.last_cost_egp = float(event.get("cost_egp") or 0.0)
+                self.last_latency_ms = int(event.get("latency_ms") or 0)
+                self.last_provider_id = event.get("provider_id")
+                self.last_provider_slug = event.get("provider_slug")
+                self.last_sovereignty_tier = event.get("sovereignty_tier")
+                self.last_model_name = event.get("model")
+            else:
+                delta = event.get("delta")
+                if delta:
+                    yield str(delta)
+
 
 def _extract_text(out: dict[str, Any]) -> str:
     """يقرأ النص من استجابة البوابة المتوافقة مع OpenAI."""

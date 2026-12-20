@@ -81,13 +81,19 @@ class HitlQueue:
         if self.repo is not None:
             self.repo.save(req, ttl_s=self.ttl_s)
 
+    def _has_atomic_repo(self) -> bool:
+        return self.repo is not None and hasattr(self.repo, "consume_atomic")
+
     # ---------------------------- إنشاء ----------------------------
     def request(self, *, tool: str, arguments: dict[str, Any], requested_by: str,
                 tenant_id: str, reason: str = "") -> ApprovalRequest:
         req = ApprovalRequest(id=str(uuid.uuid4()), tool=tool, arguments=arguments,
                               requested_by=requested_by, tenant_id=tenant_id, reason=reason)
-        self._items[req.id] = req
-        self._persist(req)
+        if self._has_atomic_repo():
+            self._persist(req)
+        else:
+            self._items[req.id] = req
+            self._persist(req)
         self._audit("hitl.requested", req, actor=requested_by)
         return req
 
@@ -100,6 +106,13 @@ class HitlQueue:
 
     def _decide(self, request_id: str, *, approver: str, approve: bool,
                 note: str) -> ApprovalRequest:
+        if self._has_atomic_repo():
+            req = self.repo.decide_atomic(
+                request_id, approver=approver, approve=approve, note=note,
+                allow_self_approval=self.allow_self_approval,
+            )
+            self._audit("hitl.approved" if approve else "hitl.rejected", req, actor=approver)
+            return req
         req = self.get(request_id)
         if req.state is not HitlState.PENDING:
             raise HitlError(f"request is {req.state.value}, not pending")
@@ -121,10 +134,35 @@ class HitlQueue:
     # ---------------------------- تنفيذ ----------------------------
     def execute(self, request_id: str, *, runner: Callable[[ApprovalRequest], Any],
                 actor: str) -> Any:
-        """ينفّذ الفعل **بعد** الموافقة فقط، ومرة واحدة."""
+        """ينفّذ الفعل **بعد** الموافقة فقط، ومرة واحدة (ذرّياً في PostgreSQL)."""
+        if self._has_atomic_repo():
+            try:
+                req = self.repo.consume_atomic(request_id, actor=actor)
+            except HitlError as exc:
+                existing = None
+                try:
+                    existing = self.repo.get_one(request_id)
+                except Exception:  # noqa: BLE001
+                    existing = None
+                if existing is not None:
+                    self._audit(
+                        "hitl.consume.denied",
+                        existing,
+                        actor=actor,
+                        extra={"reason": str(exc)},
+                    )
+                raise
+            try:
+                req.result = runner(req)
+            except Exception as exc:  # noqa: BLE001 - الفشل يُسجّل ثم يُعاد رميه
+                self._audit("hitl.failed", req, actor=actor, extra={"error": type(exc).__name__})
+                raise
+            self._audit("hitl.executed", req, actor=actor)
+            return req.result
+
         req = self.get(request_id)
         if req.state is HitlState.CONSUMED:
-            raise HitlError("approval already consumed (single-use)")
+            raise HitlError("تم استهلاك هذه الموافقة مسبقاً (approval already consumed)")
         if req.state is not HitlState.APPROVED:
             raise HitlError(f"request is {req.state.value}; execution requires approval")
         req.state = HitlState.CONSUMED
@@ -140,12 +178,19 @@ class HitlQueue:
 
     # ---------------------------- إدارة ----------------------------
     def get(self, request_id: str) -> ApprovalRequest:
+        if self._has_atomic_repo():
+            req = self.repo.get_one(request_id)
+            if req is None:
+                raise HitlError("طلب الموافقة غير موجود.")
+            return req
         req = self._items.get(request_id)
         if req is None:
             raise HitlError("unknown request")
         return req
 
     def pending(self, tenant_id: str | None = None) -> list[ApprovalRequest]:
+        if self._has_atomic_repo():
+            return self.repo.list_pending(tenant_id=tenant_id)
         return [r for r in self._items.values()
                 if r.state is HitlState.PENDING and (tenant_id in (None, r.tenant_id))
                 and not self._expired(r)]

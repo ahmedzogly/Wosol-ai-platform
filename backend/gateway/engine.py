@@ -13,6 +13,7 @@ backend/gateway/engine.py  ·  Agent 02
 """
 from __future__ import annotations
 
+import json
 import os
 import threading
 import time
@@ -166,6 +167,62 @@ class HttpDiscovery:
                 "latency_ms": int((time.perf_counter() - started) * 1000),
                 "model": body.get("model", payload.get("model"))}
 
+    def chat_stream(self, url: str, api_key: str, payload: dict):
+        """نداء محادثة متدفّق (SSE) متوافق مع OpenAI: يبث كل delta فور وصوله."""
+        started = time.perf_counter()
+        stream_payload = {**payload, "stream": True}
+        stream_payload.setdefault("stream_options", {"include_usage": True})
+        model_name = payload.get("model")
+        tokens_in = 0
+        tokens_out = 0
+        has_usage = False
+        saw_done = False
+
+        with self._client.stream(
+            "POST", url, headers={"Authorization": f"Bearer {api_key}"}, json=stream_payload
+        ) as response:
+            if response.status_code in (301, 302, 307, 308):
+                raise SSRFError("provider attempted a redirect — refused")
+            response.raise_for_status()
+            for raw_line in response.iter_lines():
+                if not raw_line:
+                    continue
+                line = raw_line.strip()
+                if line.startswith(":"):
+                    continue
+                if not line.startswith("data:"):
+                    continue
+                data_str = line[5:].strip()
+                if data_str == "[DONE]":
+                    saw_done = True
+                    break
+                try:
+                    event = json.loads(data_str)
+                except json.JSONDecodeError:
+                    continue
+                if isinstance(event.get("model"), str) and event["model"]:
+                    model_name = event["model"]
+                usage = event.get("usage")
+                if isinstance(usage, dict) and {"prompt_tokens", "completion_tokens"}.issubset(usage):
+                    tokens_in = int(usage["prompt_tokens"])
+                    tokens_out = int(usage["completion_tokens"])
+                    has_usage = True
+                choices = event.get("choices") or []
+                if choices:
+                    delta_obj = choices[0].get("delta") or {}
+                    content = delta_obj.get("content")
+                    if isinstance(content, str) and content:
+                        yield {"delta": content, "model": model_name}
+        yield {
+            "done": True,
+            "tokens_in": tokens_in,
+            "tokens_out": tokens_out,
+            "has_usage": has_usage,
+            "saw_done": saw_done,
+            "latency_ms": int((time.perf_counter() - started) * 1000),
+            "model": model_name,
+        }
+
 
     def embed(self, url: str, api_key: str, model: str, inputs: list[str]) -> dict:
         started = time.perf_counter()
@@ -248,6 +305,7 @@ class SovereignModelGateway:
         repo: Any | None = None,
         budget_repository: Any | None = None,
         budget_lock_wait_sink: Callable[[float], None] | None = None,
+        state_sync: Any | None = None,
         egress_mode: str | None = None,
     ) -> None:
         self._kek = kek
@@ -260,6 +318,8 @@ class SovereignModelGateway:
         self._resolver = resolver
         self.cost_model = cost_model or CostModel()
         self._repo = repo
+        self._state_sync = state_sync
+        self._snapshot_lock = threading.Lock()
         self.providers: dict[str, Provider] = {}
         self.routes: list[Route] = []
         self.spent_egp: dict[str, float] = {}     # tenant_id -> استهلاك الشهر
@@ -278,12 +338,28 @@ class SovereignModelGateway:
         if self._repo is not None:
             self._load_from_repo()
 
+    def reload_from_repo(self) -> None:
+        """Reload providers, routes, tenant tiers, and budgets atomically from PostgreSQL."""
+        if self._repo is None:
+            return
+        self._load_from_repo()
+
+    def _notify_state_changed(self, event: str, *, tenant_id: str | None = None,
+                              entity_id: str | None = None) -> None:
+        if self._repo is None or self._state_sync is None:
+            return
+        try:
+            self._state_sync.publish(event, tenant_id=tenant_id, entity_id=entity_id)
+        except Exception:  # noqa: BLE001 - DB commit already succeeded
+            pass
+
     def _load_from_repo(self) -> None:
-        self.tenant_max_tiers.update({
+        new_tiers = {
             tenant_id: Tier.parse(tier)
             for tenant_id, tier in self._repo.tenant_max_tiers().items()
-        })
+        }
         models_by_pid = self._repo.all_models()
+        new_providers: dict[str, Provider] = {}
         for row in self._repo.list_all():
             pid = str(row["id"])
             sealed = None
@@ -313,11 +389,11 @@ class SovereignModelGateway:
             ]
             tier = Tier.parse(row["sovereignty_tier"])
             tenant_id = str(row["tenant_id"]) if row.get("tenant_id") else None
-            tenant_max = self.tenant_max_tiers.get(tenant_id) if tenant_id else None
+            tenant_max = new_tiers.get(tenant_id) if tenant_id else None
             blocked_by_egress = int(tier) > int(self._EGRESS_MAX_TIER[self.egress_mode])
             blocked_by_tenant = tenant_id is not None and tenant_max is None
             blocked_by_tier_cap = tenant_max is not None and int(tier) > int(tenant_max)
-            self.providers[pid] = Provider(
+            new_providers[pid] = Provider(
                 id=pid,
                 slug=row["slug"],
                 display_name=row["display_name"],
@@ -352,10 +428,16 @@ class SovereignModelGateway:
                 cost_out_per_1k=float(r.get("cost_out_per_1k") or 0.0),
                 tenant_id=str(r["tenant_id"]) if r.get("tenant_id") else None,
             ))
-        self.routes = sorted(loaded_routes, key=lambda r: (r.task_profile, r.priority))
-        self.budget_cap_egp.update(self._repo.tenant_budgets())
-        self.spent_egp.update(self._repo.all_month_spend())
-        self._reconcile_runtime_routes()
+        new_routes = sorted(loaded_routes, key=lambda r: (r.task_profile, r.priority))
+        new_budgets = self._repo.tenant_budgets()
+        new_spend = self._repo.all_month_spend()
+        with self._snapshot_lock:
+            self.tenant_max_tiers = new_tiers
+            self.providers = new_providers
+            # PostgreSQL model_routes is the sole source of truth (no silent in-memory derivation).
+            self.routes = new_routes
+            self.budget_cap_egp.update(new_budgets)
+            self.spent_egp.update(new_spend)
 
     @staticmethod
     def _route_model_alias(provider: Provider, configured_name: str) -> str:
@@ -491,6 +573,7 @@ class SovereignModelGateway:
             self.providers.pop(provider.id, None)
             provider.id = saved_id
             self.providers[saved_id] = provider
+        self._notify_state_changed("provider.updated", tenant_id=provider.tenant_id, entity_id=provider.id)
 
     # ------------------------- إدارة المزوّدين ------------------------
     def _next_id(self) -> str:
@@ -593,7 +676,9 @@ class SovereignModelGateway:
         if self._repo is not None:
             self._repo.set_status(p.id, p.status, p.last_check_error)
             self._repo.replace_models(p.id, [m.__dict__ for m in p.models])
-        self._reconcile_runtime_routes()
+            self._notify_state_changed("provider.tested", tenant_id=p.tenant_id, entity_id=p.id)
+        else:
+            self._reconcile_runtime_routes()
         model_names = [m.model_name for m in p.models]
         action = ("provider.test.success" if result["ok"] else
                   f"provider.test.failed:{result.get('error_code', 'UNKNOWN_ERROR')}")
@@ -751,7 +836,7 @@ class SovereignModelGateway:
                 })
             for tid, items in by_tenant.items():
                 self._repo.replace_routes(tid, items)
-            self._reconcile_runtime_routes()
+                self._notify_state_changed("routes.replaced", tenant_id=tid)
 
     def candidates(self, task_profile: str, tenant_id: str | None) -> list[ProviderRef]:
         chained = [r for r in self.routes if r.task_profile == task_profile and r.is_enabled
@@ -1133,6 +1218,120 @@ class SovereignModelGateway:
                 "usage": {"prompt_tokens": result["tokens_in"],
                           "completion_tokens": result["tokens_out"]},
                 "latency_ms": result["latency_ms"]}
+
+    def stream_text(
+        self,
+        *,
+        task_profile: str,
+        messages: list[dict[str, str]],
+        requested_tier: Tier | str,
+        tenant_id: str | None = None,
+        max_tokens: int = 700,
+        temperature: float = 0.1,
+    ):
+        """نداء محادثة متدفّق عبر البوابة مع حجز الميزانية قبل فتح البث وتسويتها عند الإتمام."""
+        requested = Tier.parse(requested_tier)
+        try:
+            provider, route = self.decide(task_profile, requested, tenant_id)
+        except PolicyViolation as exc:
+            self._audit({"action": "route.denied", "tenant_id": tenant_id,
+                         "sovereignty_tier": requested.label, "code": exc.code,
+                         "task_profile": task_profile})
+            raise
+
+        estimated_input_tokens = sum(
+            len(m.get("content", "").encode("utf-8")) + 4 for m in messages)
+        projected_cost = self.cost_model.chat_cost(
+            estimated_input_tokens, max_tokens,
+            cost_in_per_1k=route.cost_in_per_1k,
+            cost_out_per_1k=route.cost_out_per_1k)
+
+        if provider.sealed is None:
+            raise PolicyViolation("provider has no sealed API key", requested_tier=requested,
+                                  code="NO_ELIGIBLE_PROVIDER")
+        key = open_sealed(provider.sealed, self._kek, provider_slug=provider.slug,
+                          tenant_id=provider.tenant_id)  # type: ignore[arg-type]
+        payload = {"model": route.model_name, "messages": messages,
+                   "max_tokens": max_tokens, "temperature": temperature,
+                   **{k: v for k, v in provider.extra_body.items() if k != "reasoning_effort"}}
+        if "reasoning_effort" in provider.extra_body:
+            payload["reasoning_effort"] = provider.extra_body["reasoning_effort"].get(
+                task_profile, provider.extra_body["reasoning_effort"].get("default", "medium"))
+
+        reservation = None
+        emitted_any = False
+        settled = False
+        tokens_in = estimated_input_tokens
+        tokens_out = 0
+        latency_ms = 0
+        started = time.perf_counter()
+        try:
+            reservation = self._reserve_budget(
+                tenant_id=tenant_id, estimated_cost_egp=projected_cost,
+                provider=provider, route=route, requested=requested)
+            endpoint = self._provider_endpoint(provider, "/chat/completions")
+            if hasattr(self._transport, "chat_stream"):
+                for event in self._transport.chat_stream(endpoint, key, payload):
+                    if event.get("done"):
+                        latency_ms = int(event.get("latency_ms") or (time.perf_counter() - started) * 1000)
+                        if event.get("has_usage"):
+                            tokens_in = int(event["tokens_in"])
+                            tokens_out = int(event["tokens_out"])
+                        break
+                    delta = event.get("delta")
+                    if delta:
+                        emitted_any = True
+                        yield {"delta": str(delta), "model": route.model_name}
+            else:
+                result = self._transport.chat(endpoint, key, payload)
+                text = str(result.get("text") or "")
+                tokens_in = int(result["tokens_in"])
+                tokens_out = int(result["tokens_out"])
+                latency_ms = int(result.get("latency_ms") or 0)
+                if text:
+                    emitted_any = True
+                    yield {"delta": text, "model": route.model_name}
+
+            cost = self.cost_model.chat_cost(
+                tokens_in, tokens_out,
+                cost_in_per_1k=route.cost_in_per_1k,
+                cost_out_per_1k=route.cost_out_per_1k)
+            self._settle_budget(reservation, tenant_id, cost)
+            settled = True
+            self._audit({"action": "chat.completion", "tenant_id": tenant_id,
+                         "provider_id": provider.id, "model_name": route.model_name,
+                         "sovereignty_tier": provider.tier.label, "cost_egp": cost,
+                         "usage": {"prompt_tokens": tokens_in, "completion_tokens": tokens_out},
+                         "latency_ms": latency_ms})
+            yield {"done": True, "provider_id": provider.id,
+                   "provider_slug": provider.slug, "model": route.model_name,
+                   "sovereignty_tier": provider.tier.label, "cost_egp": cost,
+                   "usage": {"prompt_tokens": tokens_in, "completion_tokens": tokens_out},
+                   "latency_ms": latency_ms}
+        except GeneratorExit:
+            # Caller aborted stream mid-flight (e.g. NumberGateStream blocked hallucination).
+            if not settled:
+                if emitted_any:
+                    self._settle_budget(reservation, tenant_id, projected_cost)
+                else:
+                    self._release_budget(reservation, tenant_id)
+                settled = True
+            raise
+        except Exception as exc:  # noqa: BLE001
+            if not settled:
+                if emitted_any:
+                    self._settle_budget(reservation, tenant_id, projected_cost)
+                else:
+                    self._release_budget(reservation, tenant_id)
+                settled = True
+            if not isinstance(exc, PolicyViolation):
+                self._audit({"action": f"chat.provider_failed:{provider_failure_code(exc)}",
+                             "tenant_id": tenant_id, "provider_id": provider.id,
+                             "model_name": route.model_name,
+                             "sovereignty_tier": provider.tier.label, "cost_egp": 0.0})
+            raise
+        finally:
+            del key
 
     def complete(
         self,

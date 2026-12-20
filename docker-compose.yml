@@ -53,6 +53,7 @@ services:
       - ./infra/migrations/003_documents_governance.sql:/docker-entrypoint-initdb.d/04_migration_003.sql:ro
       - ./infra/migrations/004_reporting_views.sql:/docker-entrypoint-initdb.d/05_migration_004.sql:ro
       - ./infra/migrations/005_budget_reservations.sql:/docker-entrypoint-initdb.d/06_migration_005.sql:ro
+      - ./infra/migrations/006_model_routes_and_hitl.sql:/docker-entrypoint-initdb.d/07_migration_006.sql:ro
     healthcheck:
       <<: *hc
       test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U ${POSTGRES_USER:-sovereign_app} -d ${POSTGRES_DB:-sovereign}"]

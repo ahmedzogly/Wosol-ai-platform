@@ -23,6 +23,7 @@ from typing import Any, Iterator, Protocol, Sequence
 from audit.hash_chain import payload_digest
 from agents.pii import redact_for_llm, summarize_hits, find_pii
 from .tools.calc import CalcError, calculate
+from verification.number_gate import NumberGateStream, StreamNumberViolation
 from verification.numeric_verifier import NumericVerifier
 
 # ------------------------------------------------------------------ حدود
@@ -290,6 +291,99 @@ class SovereignAgent:
                          "last_model_name"):
                 if hasattr(self.narrator, attr):
                     setattr(self.narrator, attr, None)
+
+        if self.narrator is not None and hasattr(self.narrator, "narrate_stream"):
+            context_blocks = [
+                f"{getattr(h, 'filename', 'مستند')} ص{getattr(h, 'page', '?')}: "
+                f"{getattr(h, 'snippet', '')}"
+                for h in hits
+            ]
+            tool_values = {"calc": tool_value} if tool_value else {}
+            retrieved_chunks = [getattr(h, "snippet", "") or "" for h in hits]
+            gate = NumberGateStream(
+                verifier=self.verifier,
+                tool_outputs=list(tool_values.values()),
+                retrieved_chunks=retrieved_chunks,
+            )
+            try:
+                for delta in self.narrator.narrate_stream(
+                    message=message, context_blocks=context_blocks,
+                    tool_values=tool_values, task_profile=p.task_profile,
+                    tenant_id=tenant_id, requested_tier=requested_tier,
+                    correction="",
+                ):
+                    safe = gate.push(delta)
+                    if safe:
+                        yield AgentEvent("token", {"text": safe})
+                tail = gate.flush()
+                if tail:
+                    yield AgentEvent("token", {"text": tail})
+                answer = gate.emitted_text.strip()
+                if not answer:
+                    raise RuntimeError("لم يُرجع المزوّد نصاً؛ رُفض تركيب إجابة بديلة صامتة")
+                # Final comprehensive numeric verification before emitting done / saving.
+                final_check = self.verifier.verify(
+                    answer,
+                    tool_outputs=list(tool_values.values()),
+                    retrieved_chunks=retrieved_chunks,
+                )
+                if not final_check.ok:
+                    violations = [token.raw for token in final_check.violations]
+                    raise StreamNumberViolation(
+                        "لم تجتز الإجابة التحقق الرقمي الختامي؛ رُفض اعتمادها أو تصديرها.",
+                        token=", ".join(violations),
+                        violations=final_check.violations,
+                    )
+            except StreamNumberViolation as exc:
+                violations = [token.raw for token in exc.violations] or [exc.token]
+                self._audit(tenant_id, "guardrail.numeric_violation",
+                            {"violations": violations, "attempt": 1, "streaming": True})
+                self._audit(tenant_id, "guardrail.numeric_rejected",
+                            {"violations": violations, "attempts": 1,
+                             "reason_code": NumericVerificationError.code, "streaming": True})
+                yield AgentEvent("error", {
+                    "code": NumericVerificationError.code,
+                    "message": str(exc),
+                })
+                return
+            except Exception as exc:  # noqa: BLE001 - البوابة تسجل خطأ المزوّد بالتفصيل
+                error_code = getattr(exc, "code", type(exc).__name__).upper()
+                self._audit(tenant_id, f"chat.failed:{error_code}", {
+                    "intent": p.intent, "reason_code": error_code,
+                    "reason": f"{type(exc).__name__}: {exc}",
+                    "policy_applied": "sovereign_gateway", "requested_tier": requested_tier,
+                }, model_name=getattr(self.narrator, "last_model_name", None),
+                    provider_id=getattr(self.narrator, "last_provider_id", None),
+                    sovereignty_tier=(getattr(self.narrator, "last_sovereignty_tier", None)
+                                      or requested_tier))
+                error_messages = {
+                    "NO_ELIGIBLE_PROVIDER": "لا يوجد مزوّد مؤهّل ضمن مستوى السيادة المطلوب.",
+                    "EGRESS_MODE_BLOCKED": "رفضت سياسة الخروج الاتصال بهذا المزوّد.",
+                    "TENANT_TIER_BLOCKED": "مستوى المزوّد يتجاوز الحد السيادي للمستأجر.",
+                    "TENANT_NOT_FOUND": "المستأجر غير موجود أو غير مفعّل في قاعدة البيانات.",
+                    "BUDGET_EXCEEDED": "أُوقف الطلب لأن الميزانية الشهرية ستبلغ سقفها.",
+                    NumericVerificationError.code: str(exc),
+                }
+                error_message = error_messages.get(
+                    error_code, "تعذّر إكمال الإجابة الآن. حاول لاحقاً أو تواصل مع مسؤول النظام.")
+                yield AgentEvent("error", {"code": error_code, "message": error_message})
+                return
+            cost_egp = float(getattr(self.narrator, "last_cost_egp", 0.0) or 0.0)
+            provider_id = getattr(self.narrator, "last_provider_id", None)
+            provider_slug = getattr(self.narrator, "last_provider_slug", None)
+            sovereignty_tier = getattr(self.narrator, "last_sovereignty_tier", None) or requested_tier
+            self._audit(tenant_id, "chat.turn.completed", {
+                "intent": p.intent, "hits": len(hits), "cost_egp": cost_egp,
+                "provider_id": provider_id, "pii": summarize_hits(find_pii(message)),
+            })
+            yield AgentEvent("done", {
+                "answer": answer, "intent": p.intent, "citations": len(hits),
+                "numeric_verified": True, "fallback_used": False,
+                "cost_egp": cost_egp, "provider": provider_slug,
+                "sovereignty_tier": sovereignty_tier,
+                "elapsed_ms": int((time.time() - started) * 1000),
+            })
+            return
 
         try:
             outcome = self.compose(message=message, p=p, hits=hits,

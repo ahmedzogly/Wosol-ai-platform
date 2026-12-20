@@ -22,6 +22,14 @@ IMAGES=(
   "sovereign-ai/api:1.0.0"
   "sovereign-ai/frontend:1.0.0"
 )
+# Optional --profile gpu-local images (exported only when INCLUDE_GPU_EXTRAS=1):
+GPU_EXTRA_IMAGES=(
+  "${OCR_LOCAL_IMAGE:-paddlepaddle/paddleocr-server:ar-gpu-local}"
+  "${RERANKER_LOCAL_IMAGE:-ghcr.io/huggingface/text-embeddings-inference:1.6}"
+)
+if [[ "${INCLUDE_GPU_EXTRAS:-0}" == "1" ]]; then
+  IMAGES+=("${GPU_EXTRA_IMAGES[@]}")
+fi
 MODEL_DIR="${MODEL_DIR:-./models}"
 LOG_PREFIX="[offline-bundle]"
 

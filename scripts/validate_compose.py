@@ -18,7 +18,7 @@ COMPOSE = ROOT / "docker-compose.yml"
 PROFILES = {
     "sovereign-lite": {"postgres", "redis", "api", "frontend"},
     "enterprise-full": {"postgres", "redis", "api", "frontend", "keycloak", "langfuse", "nginx"},
-    "gpu-local": {"postgres", "redis", "api", "frontend", "vllm"},
+    "gpu-local": {"postgres", "redis", "api", "frontend", "vllm", "ocr-local", "reranker-local"},
 }
 EGRESS_COMPOSE = ROOT / "docker-compose.egress.yml"
 # أنماط أسرار حقيقية لا يجوز ظهورها في ملف يُرفع إلى git
@@ -51,9 +51,12 @@ def main() -> int:
         if extra:
             problems.append(f"{profile}: خدمات زائدة {sorted(extra)}")
 
-    # vLLM يجب ألا ينكشف على المضيف (لا ports)
-    if services.get("vllm", {}).get("ports"):
-        problems.append("vllm: يجب ألا يملك منافذ على المضيف (zero-egress)")
+    # خدمات GPU المحلية يجب ألا تنكشف على المضيف أو تدخل في enterprise-full CPU
+    for gpu_svc in ("vllm", "ocr-local", "reranker-local"):
+        if services.get(gpu_svc, {}).get("ports"):
+            problems.append(f"{gpu_svc}: يجب ألا يملك منافذ على المضيف (zero-egress)")
+        if "enterprise-full" in (services.get(gpu_svc, {}).get("profiles") or []):
+            problems.append(f"{gpu_svc}: يجب عزله في gpu-local لا enterprise-full")
 
     # الافتراضي air-gapped؛ egress اختياري وموجود في override منفصل.
     networks = data.get("networks", {})
@@ -120,6 +123,7 @@ def main() -> int:
         "004_reporting_views.sql",
         "005_budget_reservations.sql",
         "006_model_routes_and_hitl.sql",
+        "007_ocr_and_retrieval_meta.sql",
     )
     for index, filename in enumerate(migration_files, start=2):
         source = f"./infra/migrations/{filename}"

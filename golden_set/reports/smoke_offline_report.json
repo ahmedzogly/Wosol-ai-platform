@@ -1,13 +1,18 @@
 {
   "gate": "gate-smoke-offline",
-  "generated_at": "2026-12-10T18:46:28Z",
+  "report_type": "pipeline-sanity",
+  "semantic_quality_valid": false,
+  "embedder_kind": "hashing",
+  "embedder_model": "fake-hashing-v1",
+  "generated_at": "2026-12-20T15:06:57Z",
   "questions": 50,
   "retrieval_hit_rate": 100.0,
   "numeric_grounding_rate": 100.0,
   "acl_leakage_cases": 0,
-  "duration_s": 0.057,
+  "duration_s": 0.23,
   "within_10s": true,
   "network_used": false,
   "failures": [],
+  "disclaimer": "تقرير سلامة الأنابيب فقط: يعتمد على HashingEmbedder الحتمي ولا يمثل قياساً للجودة الدلالية التزاماً بالمادة 8 (الصدق الرقمي).",
   "notes": "الأسئلة الخمسون كما هي — بلا أي تعديل أو تبسيط (WO §2.4)."
 }

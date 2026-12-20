@@ -437,6 +437,34 @@ class DocumentRepo:
         with self.f.transaction() as conn, conn.cursor() as cur:
             cur.execute("UPDATE documents SET status=%s, error=%s WHERE id=%s", (status, error, doc_id))
 
+    def update_ocr_meta(
+        self,
+        doc_id: str,
+        *,
+        tenant_id: str,
+        ocr_used: bool,
+        ocr_confidence: float | None = None,
+        ocr_engine: str | None = None,
+        quality_warnings: Sequence[str] = (),
+    ) -> None:
+        with self.f.transaction() as conn, conn.cursor() as cur:
+            cur.execute(
+                """UPDATE documents
+                      SET ocr_used = %s,
+                          ocr_confidence = %s,
+                          ocr_engine = %s,
+                          quality_warnings = %s::jsonb
+                    WHERE id = %s AND tenant_id = %s""",
+                (
+                    bool(ocr_used),
+                    None if ocr_confidence is None else round(float(ocr_confidence), 4),
+                    ocr_engine,
+                    json.dumps(list(quality_warnings), ensure_ascii=False),
+                    doc_id,
+                    tenant_id,
+                ),
+            )
+
     def get_document(self, doc_id: str) -> dict[str, Any] | None:
         with self.f.connection() as conn, conn.cursor() as cur:
             cur.execute("SELECT * FROM documents WHERE id=%s", (doc_id,))

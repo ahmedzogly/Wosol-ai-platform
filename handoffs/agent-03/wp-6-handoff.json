@@ -1,0 +1,92 @@
+{
+  "agent_id": "Agent-03",
+  "phase": "P3",
+  "package": "WP-6",
+  "branch": "feat/v1.1-hardening",
+  "status": "PARTIAL_PENDING_EXTERNAL",
+  "closed_criteria": [
+    "AC-P3-01",
+    "AC-P3-02",
+    "AC-P3-03",
+    "AC-P3-04",
+    "AC-P3-07"
+  ],
+  "pending_external_criteria": [
+    "AC-P3-05",
+    "AC-P3-06"
+  ],
+  "deliverables": [
+    "infra/migrations/007_ocr_and_retrieval_meta.sql: idempotent migration adding ocr_used, ocr_confidence, ocr_engine, and quality_warnings JSONB columns plus partial index on documents without touching frozen contracts/db_schema.sql",
+    "backend/rag/ocr.py: swappable OCRBackend protocol, LocalHttpOCRBackend (PaddleOCR/Falcon-OCR under --profile gpu-local), GatewayVisionOCRBackend (enterprise-full fallback), CompositeOCRBackend (fail-closed quarantine when neither available), and Arabic low-confidence quality warning",
+    "backend/rag/reranker.py: LocalHttpReranker (BAAI/bge-reranker-v2-m3 under --profile gpu-local), GatewayReranker, and CompositeReranker with documented safe dev fallback when unconfigured",
+    "backend/gateway/engine.py: added vision_ocr and rerank transport/gateway methods with sovereignty enforcement, two-phase WP-4 budget reservation/settlement/release, and audit logging",
+    "backend/rag/ports.py, backend/rag/parsers.py, backend/rag/pipeline.py, backend/rag/chunker.py, backend/rag/ingest_api.py, backend/db/repositories.py, backend/pg_state.py, backend/app.py: end-to-end scanned Arabic PDF OCR ingestion with ocr_used/confidence/warnings persistence, production reranker integration in PgRag.search and /v1/search, RouteSpecBody extended to vision_ocr/rerank, and real XLSX sheet + DOCX explicit break / labeled estimated_page numbering replacing equal-character slicing in _parse_any",
+    "docker-compose.yml, scripts/validate_compose.py, scripts/offline_bundle.sh, backend/tests/e2e/test_deployment_artifacts.py: isolated ocr-local and reranker-local strictly under --profile gpu-local (no host ports, enterprise-full kept strictly 7/7 CPU-only) and wired migration 007",
+    "golden_set/runner_rc2a.py: tagged smoke-offline as pipeline-sanity (semantic_quality_valid=false, embedder_kind=hashing), added --gate semantic-eval refusing HashingEmbedder per Article 8, and added --dry-run-plan and --baseline comparison for golden-live (50+15=65 cases) without sending live/paid requests",
+    "backend/tests/rag/test_wp6_ocr_rerank_numbering.py: unit + local mock HTTP verification suite for AC-P3-01..07",
+    "docs/V1.1_HARDENING_TRACKER.md: closed AC-P3-01..04 and AC-P3-07, kept AC-P3-05/AC-P3-06 PENDING_EXTERNAL, updated P3 to 5/15 (33.33%) and overall to 33/53 (62.26%), left WP-6 final sign-off box unchecked, appended Progress Log entry"
+  ],
+  "contracts_touched": [],
+  "tests_passed": true,
+  "test_summary": {
+    "wp6_unit_and_mock_http": "6 passed in 12.06s (0 failed)",
+    "wp6_isolated_pg16": "WP6_MIGRATION_007_IDEMPOTENT=OK; WP6_PG16_E2E=status=indexed,ocr_used=True,ocr_confidence=0.52,engine=mock-paddleocr-ar,warnings=1,top_rerank=0.96; temporary container sovereign-wp6-isolated-pg16 removed",
+    "offline_pytest": "339 passed, 2 deselected, 1 warning in 17.51s; WeasyPrint DLL runtime enabled; pre-existing JWT InsecureKeyLengthWarning only",
+    "validate_compose": "sovereign-lite 4/4, enterprise-full 7/7, gpu-local 7/7; compose سليم",
+    "docker_compose_config_quiet": "sovereign-lite=0, enterprise-full=0, gpu-local=0"
+  },
+  "measurements": {
+    "scanned_arabic_pdf": {
+      "raw_output": "WP6_SCANNED_PDF=without_ocr_status=quarantined,with_ocr_status=indexed,ocr_used=True,conf_high=0.94,retrieved_hits=1,conf_low=0.52,low_conf_warning=true",
+      "pg16_raw_output": "WP6_PG16_E2E=status=indexed,ocr_used=True,ocr_confidence=0.52,engine=mock-paddleocr-ar,warnings=1,top_rerank=0.96",
+      "passed": true
+    },
+    "reranker_before_after": {
+      "basis": "pipeline_mock_http (not live semantic quality)",
+      "raw_output": "WP6_RERANK_BENCH=basis=pipeline_mock_http,queries=5,mrr_before=0.1,mrr_after=1.0,recall1_before=0.0,recall1_after=1.0,recall3_before=0.0,recall3_after=1.0",
+      "queries": 5,
+      "mrr_before": 0.1,
+      "mrr_after": 1.0,
+      "recall1_before": 0.0,
+      "recall1_after": 1.0,
+      "recall3_before": 0.0,
+      "recall3_after": 1.0,
+      "passed": true
+    },
+    "docx_xlsx_numbering": {
+      "xlsx_raw_output": "WP6_XLSX_NUMBERING=sheets=3,target_page=3,section=ورقة 3: التدفقات > البند | القيمة",
+      "docx_raw_output": "WP6_DOCX_NUMBERING=explicit_pages=3,estimated_pages=4,estimated_warning=true",
+      "passed": true
+    },
+    "golden_live_readiness": {
+      "status": "PENDING_EXTERNAL",
+      "golden_questions_count": 50,
+      "adversarial_cases_count": 15,
+      "total_planned_cases": 65,
+      "network_used": false,
+      "paid_requests_sent": 0,
+      "baseline_exists": true
+    }
+  },
+  "security_checks": {
+    "no_contracts_modified": true,
+    "live_sovereign_db_untouched": true,
+    "original_sovereign_ai_containers_healthy": true,
+    "infra_env_not_read_or_printed": true,
+    "no_sovereigneg_requests": true,
+    "no_heavy_gpu_images_pulled": true,
+    "isolated_pg16_container_removed": true,
+    "wp7_not_started": true
+  },
+  "original_sovereign_containers_after_cleanup": [
+    "sovereign-ai-api-1 Up 40 hours (healthy)",
+    "sovereign-ai-frontend-1 Up 40 hours (healthy)",
+    "sovereign-ai-postgres-1 Up 46 hours (healthy)",
+    "sovereign-ai-redis-1 Up 47 hours (healthy)"
+  ],
+  "progress": {
+    "P3": "5 / 15 = 33.33%",
+    "overall": "33 / 53 = 62.26%"
+  },
+  "ready_for_review": true
+}

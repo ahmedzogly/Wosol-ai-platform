@@ -44,6 +44,7 @@ class ExtractedFile:
     pages: int = 1
     tables: list[list[list[str]]] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
+    units: list[dict[str, object]] = field(default_factory=list)
 
     @property
     def chars(self) -> int:
@@ -109,9 +110,16 @@ def _extract_pdf(data: bytes, filename: str) -> ExtractedFile:
                          pages=max(len(reader.pages), 1), warnings=warnings)
 
 
-def _extract_docx(data: bytes, filename: str) -> ExtractedFile:
+DOCX_ESTIMATED_CHARS_PER_PAGE = 2500
+
+
+def extract_docx_units(data: bytes) -> tuple[list[dict[str, object]], list[str]]:
+    """استخراج DOCX مع احترام فواصل الصفحات والأقسام الصريحة، أو وسم الصفحات التقديرية بوضوح."""
     import docx
     from docx.opc.exceptions import PackageNotFoundError
+    from docx.oxml.ns import qn
+    from docx.table import Table
+    from docx.text.paragraph import Paragraph
 
     try:
         document = docx.Document(io.BytesIO(data))
@@ -120,14 +128,171 @@ def _extract_docx(data: bytes, filename: str) -> ExtractedFile:
     except Exception as exc:  # noqa: BLE001 - مستند مشفّر
         raise IngestRejected(f"تعذّر قراءة DOCX ({type(exc).__name__}) — إن كان محمياً بكلمة مرور فأزل الحماية") from exc
 
-    parts = [p.text for p in document.paragraphs if p.text.strip()]
-    for table in document.tables:
-        for row in table.rows:
-            cells = [_guard_csv_cell(c.text.strip()) for c in row.cells]
-            if any(cells):
-                parts.append(" | ".join(cells))
-    return ExtractedFile(filename=filename, ext="docx", text="\n".join(parts),
-                         pages=max(len(document.sections), 1))
+    body = document.element.body
+    units: list[dict[str, object]] = []
+    warnings: list[str] = []
+    cur_lines: list[str] = []
+    cur_tables: list[list[list[str]]] = []
+    page_num = 1
+    section_num = 1
+    saw_explicit_break = False
+
+    def _flush(*, is_estimated: bool = False) -> None:
+        nonlocal cur_lines, cur_tables, page_num
+        if not any(line.strip() for line in cur_lines):
+            cur_lines = []
+            cur_tables = []
+            return
+        label = f"صفحة تقديرية {page_num}" if is_estimated else f"صفحة {page_num}"
+        if section_num > 1 and not is_estimated:
+            label = f"قسم {section_num} > {label}"
+        units.append({
+            "page": page_num,
+            "text": "\n".join(cur_lines),
+            "tables": cur_tables,
+            "section_path": label,
+            "location_meta": {
+                "kind": "docx_estimated_page" if is_estimated else "docx_page",
+                "page": page_num,
+                "section": section_num,
+                "is_estimated": is_estimated,
+            },
+        })
+        page_num += 1
+        cur_lines = []
+        cur_tables = []
+
+    def _has_section_break(p_el) -> bool:
+        ppr = p_el.find(qn("w:pPr"))
+        return ppr is not None and ppr.find(qn("w:sectPr")) is not None
+
+    def _split_paragraph_on_page_breaks(p_el) -> tuple[list[str], bool]:
+        """يُقسّم الفقرة عند فواصل w:br[type=page] وw:lastRenderedPageBreak مع حفظ ترتيب النص."""
+        segments: list[str] = [""]
+        found_break = False
+        for node in p_el.iter():
+            tag = node.tag
+            if tag == qn("w:lastRenderedPageBreak"):
+                found_break = True
+                if segments[-1].strip():
+                    segments.append("")
+            elif tag == qn("w:br") and node.get(qn("w:type")) == "page":
+                found_break = True
+                segments.append("")
+            elif tag == qn("w:t") and node.text:
+                segments[-1] += node.text
+            elif tag == qn("w:tab"):
+                segments[-1] += "\t"
+            elif tag == qn("w:br") and node.get(qn("w:type")) != "page":
+                segments[-1] += "\n"
+        return segments, found_break
+
+    for child in body.iterchildren():
+        if child.tag == qn("w:p"):
+            para = Paragraph(child, document)
+            # page_break_before starts a new explicit page before this paragraph.
+            if para.paragraph_format.page_break_before and cur_lines:
+                saw_explicit_break = True
+                _flush(is_estimated=False)
+            segments, found_br = _split_paragraph_on_page_breaks(child)
+            if found_br:
+                saw_explicit_break = True
+            for seg_idx, seg in enumerate(segments):
+                if seg_idx > 0:
+                    _flush(is_estimated=False)
+                for line in seg.splitlines():
+                    cleaned = line.strip()
+                    if cleaned:
+                        cur_lines.append(cleaned)
+            if _has_section_break(child):
+                saw_explicit_break = True
+                _flush(is_estimated=False)
+                section_num += 1
+        elif child.tag == qn("w:tbl"):
+            tbl = Table(child, document)
+            table_rows: list[list[str]] = []
+            for row in tbl.rows:
+                cells = [_guard_csv_cell(c.text.strip()) for c in row.cells]
+                if any(cells):
+                    cur_lines.append(" | ".join(cells))
+                    table_rows.append(cells)
+            if table_rows:
+                cur_tables.append(table_rows)
+
+    _flush(is_estimated=not saw_explicit_break)
+
+    # If a long DOCX had no explicit page/section breaks, split on paragraph boundaries and label estimated_page.
+    if not saw_explicit_break and len(units) == 1:
+        raw_lines = [ln for ln in str(units[0]["text"]).splitlines() if ln.strip()]
+        total_len = sum(len(ln) for ln in raw_lines)
+        if total_len > DOCX_ESTIMATED_CHARS_PER_PAGE:
+            estimated_units: list[dict[str, object]] = []
+            buf: list[str] = []
+            buf_len = 0
+            epage = 1
+            for ln in raw_lines:
+                if buf and buf_len + len(ln) > DOCX_ESTIMATED_CHARS_PER_PAGE:
+                    estimated_units.append({
+                        "page": epage,
+                        "text": "\n".join(buf),
+                        "tables": [],
+                        "section_path": f"صفحة تقديرية {epage}",
+                        "location_meta": {
+                            "kind": "docx_estimated_page",
+                            "page": epage,
+                            "estimated_page": epage,
+                            "section": 1,
+                            "is_estimated": True,
+                        },
+                    })
+                    epage += 1
+                    buf = []
+                    buf_len = 0
+                buf.append(ln)
+                buf_len += len(ln) + 1
+            if buf:
+                estimated_units.append({
+                    "page": epage,
+                    "text": "\n".join(buf),
+                    "tables": units[0].get("tables") or [],
+                    "section_path": f"صفحة تقديرية {epage}",
+                    "location_meta": {
+                        "kind": "docx_estimated_page",
+                        "page": epage,
+                        "estimated_page": epage,
+                        "section": 1,
+                        "is_estimated": True,
+                    },
+                })
+            units = estimated_units
+            warnings.append("لا يحتوي ملف DOCX على فواصل صفحات صريحة؛ استُخدم ترقيم صفحات تقديرية (estimated_page).")
+        else:
+            units[0]["location_meta"] = {
+                "kind": "docx_estimated_page",
+                "page": 1,
+                "estimated_page": 1,
+                "section": 1,
+                "is_estimated": True,
+            }
+            units[0]["section_path"] = "صفحة تقديرية 1"
+    return units, warnings
+
+
+def _extract_docx(data: bytes, filename: str) -> ExtractedFile:
+    units, warnings = extract_docx_units(data)
+    text = "\n".join(str(u["text"]) for u in units if str(u.get("text") or "").strip())
+    all_tables: list[list[list[str]]] = []
+    for u in units:
+        all_tables.extend(u.get("tables") or [])  # type: ignore[arg-type]
+    return ExtractedFile(
+        filename=filename,
+        ext="docx",
+        text=text,
+        pages=max(len(units), 1),
+        tables=all_tables,
+        warnings=warnings,
+        units=units,
+    )
 
 
 def _extract_xlsx(data: bytes, filename: str) -> ExtractedFile:
@@ -141,20 +306,40 @@ def _extract_xlsx(data: bytes, filename: str) -> ExtractedFile:
 
     lines: list[str] = []
     tables: list[list[list[str]]] = []
-    for ws in wb.worksheets:
-        lines.append(f"# ورقة: {ws.title}")
+    units: list[dict[str, object]] = []
+    for sheet_idx, ws in enumerate(wb.worksheets, start=1):
+        sheet_title = str(ws.title or f"Sheet{sheet_idx}")
+        sheet_lines: list[str] = [f"# ورقة: {sheet_title}"]
         table: list[list[str]] = []
         for row in ws.iter_rows(values_only=True):
             cells = [_guard_csv_cell("" if v is None else str(v)) for v in row]
             if not any(c.strip() for c in cells):
                 continue
-            lines.append(" | ".join(cells))
+            sheet_lines.append(" | ".join(cells))
             table.append(cells)
         if table:
+            lines.extend(sheet_lines)
             tables.append(table)
+            units.append({
+                "page": sheet_idx,
+                "text": "\n".join(sheet_lines),
+                "tables": [table],
+                "section_path": f"ورقة {sheet_idx}: {sheet_title}",
+                "location_meta": {
+                    "kind": "xlsx_sheet",
+                    "sheet_index": sheet_idx,
+                    "sheet_name": sheet_title,
+                },
+            })
     wb.close()
-    return ExtractedFile(filename=filename, ext="xlsx", text="\n".join(lines),
-                         pages=len(tables) or 1, tables=tables)
+    return ExtractedFile(
+        filename=filename,
+        ext="xlsx",
+        text="\n".join(lines),
+        pages=len(units) or 1,
+        tables=tables,
+        units=units,
+    )
 
 
 def _extract_csv(data: bytes, filename: str) -> ExtractedFile:

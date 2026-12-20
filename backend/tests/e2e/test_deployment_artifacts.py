@@ -11,7 +11,7 @@ COMPOSE = ROOT / "docker-compose.yml"
 REQUIRED = {
     "sovereign-lite": {"postgres", "redis", "api", "frontend"},
     "enterprise-full": {"postgres", "redis", "api", "frontend", "keycloak", "langfuse", "nginx"},
-    "gpu-local": {"postgres", "redis", "api", "frontend", "vllm"},
+    "gpu-local": {"postgres", "redis", "api", "frontend", "vllm", "ocr-local", "reranker-local"},
 }
 
 
@@ -43,7 +43,10 @@ def test_vllm_never_publishes_host_ports():
 
 def test_enterprise_is_cpu_only_and_langfuse_is_pinned_to_amd64():
     services = _compose()["services"]
-    assert "vllm" not in REQUIRED["enterprise-full"]
+    for gpu_svc in ("vllm", "ocr-local", "reranker-local"):
+        assert gpu_svc not in REQUIRED["enterprise-full"]
+        assert not services[gpu_svc].get("ports")
+        assert services[gpu_svc]["environment"]["HF_HUB_OFFLINE"] == "1"
     assert services["langfuse"]["image"].startswith("langfuse/langfuse:2@sha256:")
     assert services["langfuse"]["platform"] == "linux/amd64"
     assert services["keycloak"]["environment"]["KC_DB_URL"].endswith("/keycloak")

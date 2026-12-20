@@ -101,6 +101,10 @@ class AppState:
             self.state_sync.start(lambda _payload: self.gateway.reload_from_repo())
         self.rag.embedder = SovereignEmbedder(
             self.gateway, model_id=EMBED_MODEL, expected_dim=EMBED_DIM, tenant_id=self.tenant_id)
+        from rag.ocr import CompositeOCRBackend
+        from rag.reranker import CompositeReranker
+        self.rag.ocr = CompositeOCRBackend.from_env(self.gateway)
+        self.rag.reranker = CompositeReranker.from_env(self.gateway)
         from agents.narrator import GatewayNarrator
         self.agent = SovereignAgent(
             gateway=self.gateway, retriever=self.rag, audit=self.ledger,
@@ -291,7 +295,7 @@ def list_routes(user: CurrentUser = Depends(current_user)) -> list[dict[str, Any
 
 
 class RouteSpecBody(BaseModel):
-    task_profile: str = Field(pattern="^(chat_reasoning|chat_fast|embedding)$")
+    task_profile: str = Field(pattern="^(chat_reasoning|chat_fast|vision_ocr|embedding|rerank)$")
     priority: int = Field(ge=0)
     provider_id: str
     model_name: str = Field(min_length=1, max_length=256)
@@ -501,6 +505,7 @@ def search(body: dict[str, Any], user: CurrentUser = Depends(current_user)) -> l
         hits = STATE.rag.search(
             str(body.get("query", "")), ctx=user.acl_ctx, policies=STATE.policies_for(user.tenant_id),
             top_k=int(body.get("top_k", 8)),
+            use_rerank=body.get("use_rerank"),
         )
     except Exception as exc:  # noqa: BLE001
         raise HTTPException(status_code=503, detail={
@@ -710,10 +715,17 @@ async def upload_document(
     if len(payload) > MAX_UPLOAD_MB * 1024 * 1024:
         raise HTTPException(status_code=400, detail={
             "code": "FILE_TOO_LARGE", "message": f"حجم الملف يتجاوز الحد المسموح ({MAX_UPLOAD_MB} ميجابايت)"})
+    extracted_warnings: list[str] = []
+    is_pdf = (file.filename or "").lower().endswith(".pdf") or (file.content_type or "").lower() == "application/pdf"
     try:
         extracted = extract(payload, file.filename or "ملف", mime_type=file.content_type or "")
+        extracted_warnings = list(extracted.warnings)
     except IngestRejected as exc:
-        raise HTTPException(status_code=400, detail={"code": exc.code, "message": str(exc)}) from exc
+        # Allow scanned PDFs (no text layer) to enter STATE.rag.ingest for local OCR / vision_ocr.
+        if is_pdf and "لا يوجد نص كافٍ" in str(exc) and getattr(STATE.rag, "ocr", None) is not None:
+            extracted_warnings = [str(exc)]
+        else:
+            raise HTTPException(status_code=400, detail={"code": exc.code, "message": str(exc)}) from exc
 
     effective = None
     if effective_date:
@@ -773,10 +785,32 @@ async def upload_document(
         _raise_ingest_failure("EMBEDDING_PROVIDER_INVALID_RESPONSE", exc, 502,
                               "أعاد مزوّد التضمين استجابة غير صالحة؛ لم يُفهرس المستند.")
     if getattr(rec, "status", "") != "indexed":
+        status_val = getattr(rec, "status", "failed")
+        if status_val == "quarantined":
+            STATE.ledger.append(**STATE._audit_fields({
+                "action": "document.quarantined", "tenant_id": user.tenant_id,
+                "filename": file.filename or "ملف",
+                "reason": getattr(rec, "error", "ocr_unavailable"),
+            }))
         raise HTTPException(status_code=400, detail={
-            "code": "INGEST_FAILED", "message": getattr(rec, "error", "فشل غير معروف")})
+            "code": "DOCUMENT_QUARANTINED" if status_val == "quarantined" else "INGEST_FAILED",
+            "message": getattr(rec, "error", "فشل غير معروف")})
 
     doc_id = rec.id
+    all_warnings = list(getattr(rec, "warnings", None) or extracted_warnings)
+    if getattr(rec, "ocr_used", False):
+        STATE.ledger.append(**STATE._audit_fields({
+            "action": "document.ocr.used", "tenant_id": user.tenant_id,
+            "doc_ids": (doc_id,), "filename": file.filename or "ملف",
+            "ocr_engine": getattr(rec, "ocr_engine", None),
+            "ocr_confidence": getattr(rec, "ocr_confidence", None),
+        }))
+        if any("تحذير جودة OCR" in w for w in all_warnings):
+            STATE.ledger.append(**STATE._audit_fields({
+                "action": "document.ocr.low_confidence", "tenant_id": user.tenant_id,
+                "doc_ids": (doc_id,), "filename": file.filename or "ملف",
+                "ocr_confidence": getattr(rec, "ocr_confidence", None),
+            }))
     if STATE.storage_backend == "postgres":
         with STATE.pg.factory.transaction() as conn, conn.cursor() as cur:
             cur.execute("UPDATE documents SET effective_date = %s, lifecycle = %s "
@@ -786,8 +820,11 @@ async def upload_document(
             "filename": file.filename, "status": "indexed", "chunks": rec.chunks,
             "pages": getattr(rec, "pages", 1), "departments": departments,
             "acl_tags": resource_tags,
+            "ocr_used": bool(getattr(rec, "ocr_used", False)),
+            "ocr_confidence": getattr(rec, "ocr_confidence", None),
+            "ocr_engine": getattr(rec, "ocr_engine", None),
             "effective_date": str(effective) if effective else None,
-            "lifecycle": status_, "warnings": extracted.warnings}
+            "lifecycle": status_, "warnings": all_warnings}
 
 
 @app.post("/v1/documents/{document_id}/supersede", tags=["documents"])

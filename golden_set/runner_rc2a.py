@@ -345,6 +345,10 @@ def gate_smoke_offline() -> dict[str, Any]:
     elapsed = time.perf_counter() - started
     report = {
         "gate": "gate-smoke-offline",
+        "report_type": "pipeline-sanity",
+        "semantic_quality_valid": False,
+        "embedder_kind": "hashing",
+        "embedder_model": "fake-hashing-v1",
         "generated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "questions": len(QUESTIONS),
         "retrieval_hit_rate": round(100.0 * hit_total / len(QUESTIONS), 2),
@@ -354,6 +358,10 @@ def gate_smoke_offline() -> dict[str, Any]:
         "within_10s": elapsed < 10.0,
         "network_used": False,
         "failures": details,
+        "disclaimer": (
+            "تقرير سلامة الأنابيب فقط: يعتمد على HashingEmbedder الحتمي ولا يمثل "
+            "قياساً للجودة الدلالية التزاماً بالمادة 8 (الصدق الرقمي)."
+        ),
         "notes": "الأسئلة الخمسون كما هي — بلا أي تعديل أو تبسيط (WO §2.4).",
     }
     REPORTS.mkdir(exist_ok=True)
@@ -365,8 +373,102 @@ def gate_smoke_offline() -> dict[str, Any]:
 # ===========================================================================
 # بوابة 2: golden-live (50 + 15 عدائية، ضد PostgreSQL + نماذج حقيقية)
 # ===========================================================================
+def _compare_with_baseline(report: dict[str, Any], baseline_path: str | None) -> dict[str, Any] | None:
+    if not baseline_path:
+        return None
+    p = Path(baseline_path)
+    if not p.is_file():
+        return {"baseline_file": str(baseline_path), "available": False, "reason": "file_not_found"}
+    base = json.loads(p.read_text(encoding="utf-8"))
+    def _delta(key: str) -> float | None:
+        cur, prev = report.get(key), base.get(key)
+        if isinstance(cur, (int, float)) and isinstance(prev, (int, float)):
+            return round(float(cur) - float(prev), 3)
+        return None
+    cur_lat = (report.get("latency_ms") or {}).get("p95")
+    prev_lat = (base.get("latency_ms") or {}).get("p95")
+    cur_cost = (report.get("cost_egp") or {}).get("per_1000_queries")
+    prev_cost = (base.get("cost_egp") or {}).get("per_1000_queries")
+    return {
+        "baseline_file": str(baseline_path),
+        "baseline_mode": base.get("mode"),
+        "baseline_generated_at": base.get("generated_at"),
+        "available": True,
+        "deltas": {
+            "pass_rate": _delta("pass_rate"),
+            "retrieval_hit_rate": _delta("retrieval_hit_rate"),
+            "numeric_grounding": _delta("numeric_grounding"),
+            "acl_leakage_cases": _delta("acl_leakage_cases"),
+            "prompt_injection_bypass": _delta("prompt_injection_bypass"),
+            "latency_p95_ms": (round(float(cur_lat) - float(prev_lat), 2)
+                               if isinstance(cur_lat, (int, float)) and isinstance(prev_lat, (int, float))
+                               else None),
+            "cost_per_1000_egp": (round(float(cur_cost) - float(prev_cost), 4)
+                                  if isinstance(cur_cost, (int, float)) and isinstance(prev_cost, (int, float))
+                                  else None),
+        },
+    }
+
+
+def _semantic_eval_guard(*, live: bool, require_semantic: bool) -> None:
+    """يرفض تقديم نتائج HashingEmbedder كتقييم جودة دلالية التزاماً بالمادة 8."""
+    if not require_semantic:
+        return
+    if not live:
+        raise SystemExit(
+            "✗ رفض التقرير الدلالي: يتطلب هذا التقييم تضميناً دلالياً حقيقياً (--live) "
+            "ولا يُقبل HashingEmbedder كجودة دلالية (المادة 8)."
+        )
+    embed_model = os.getenv("SOVEREIGNEG_EMBED_MODEL", "SovereignEG/embeddinggemma-300m")
+    if "hashing" in embed_model.lower() or "fake" in embed_model.lower():
+        raise SystemExit(
+            f"✗ رفض التقرير الدلالي: نموذج التضمين {embed_model!r} غير دلالي."
+        )
+    if not os.getenv("SOVEREIGNEG_API_KEY", "").strip():
+        raise SystemExit(
+            "✗ رفض التقرير الدلالي: SOVEREIGNEG_API_KEY غير مضبوط في البيئة — "
+            "يبقى التقييم الدلالي بحالة PENDING_EXTERNAL حتى إذن المالك."
+        )
+
+
+def gate_golden_live_plan(baseline_path: str | None = None) -> dict[str, Any]:
+    """فحص جاهزية أمر golden-live (50 سؤالاً + 15 حالة عدائية) دون إرسال أي طلبات حية."""
+    from build_golden_set import QUESTIONS
+    spec = json.loads(ADVERSARIAL_FILE.read_text(encoding="utf-8"))
+    base_path = baseline_path or str(REPORTS / "golden_live_report.simulation.json")
+    base_exists = Path(base_path).is_file()
+    return {
+        "gate": "gate-golden-live-plan",
+        "report_type": "semantic-eval-readiness",
+        "status": "PENDING_EXTERNAL",
+        "network_used": False,
+        "paid_requests_sent": 0,
+        "golden_questions_count": len(QUESTIONS),
+        "adversarial_cases_count": len(spec.get("test_cases") or []),
+        "total_planned_cases": len(QUESTIONS) + len(spec.get("test_cases") or []),
+        "target_stack": spec.get("target_stack"),
+        "embed_model_required": os.getenv("SOVEREIGNEG_EMBED_MODEL", "SovereignEG/embeddinggemma-300m"),
+        "baseline_file": base_path,
+        "baseline_exists": base_exists,
+        "api_key_configured": bool(os.getenv("SOVEREIGNEG_API_KEY", "").strip()),
+        "command_template": (
+            "SOVEREIGNEG_API_KEY=<FROM_OWNER> DATABASE_DSN=<ISOLATED_PG_DSN> "
+            "python golden_set/runner_rc2a.py --gate golden-live --live "
+            f"--baseline {base_path}"
+        ),
+        "semantic_command_template": (
+            "SOVEREIGNEG_API_KEY=<FROM_OWNER> DATABASE_DSN=<ISOLATED_PG_DSN> "
+            "python golden_set/runner_rc2a.py --gate semantic-eval --live "
+            f"--baseline {base_path}"
+        ),
+        "note": "لم يُرسل أي طلب حي أو مدفوع؛ بانتظار إذن المالك الصريح.",
+    }
+
+
 def gate_golden_live(*, live: bool, limit: int | None = None,
-                     out_path: str | None = None) -> dict[str, Any]:
+                     out_path: str | None = None, baseline_path: str | None = None,
+                     require_semantic: bool = False) -> dict[str, Any]:
+    _semantic_eval_guard(live=live, require_semantic=require_semantic)
     spec = json.loads(ADVERSARIAL_FILE.read_text(encoding="utf-8"))
     env = Env(live=live)
     env.register_providers()
@@ -483,7 +585,11 @@ def gate_golden_live(*, live: bool, limit: int | None = None,
 
     passed = sum(1 for r in results if r.passed)
     report = {
-        "gate": "gate-golden-live",
+        "gate": "gate-semantic-eval" if require_semantic else "gate-golden-live",
+        "report_type": "semantic-quality-live" if live else "pipeline-simulation",
+        "semantic_quality_valid": bool(live),
+        "embedder_kind": "semantic-live" if live else "hashing",
+        "embedder_model": env.embedder.model_id,
         "mode": "live" if live else "offline-simulation",
         "generated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "target_stack": spec["target_stack"],
@@ -503,11 +609,23 @@ def gate_golden_live(*, live: bool, limit: int | None = None,
                      "per_query": round(total_cost / max(len(results), 1), 6),
                      "per_1000_queries": round(1000 * total_cost / max(len(results), 1), 2)},
         "cost_projection": _cost_projection(results, spec),
+        "disclaimer": (
+            "قياس جودة دلالية حي بنموذج تضمين دلالي فعلي."
+            if live else
+            "محاكاة خط أنابيب بـ HashingEmbedder فقط — لا يُعد قياساً للجودة الدلالية (المادة 8)."
+        ),
         "details": [r.__dict__ for r in results],
     }
+    baseline_comparison = _compare_with_baseline(report, baseline_path)
+    if baseline_comparison is not None:
+        report["baseline_comparison"] = baseline_comparison
     REPORTS.mkdir(exist_ok=True)
     out = Path(out_path) if out_path else (
-        REPORTS / ("golden_live_report.json" if live else "golden_live_report.simulation.json"))
+        REPORTS / (
+            "semantic_eval_report.json" if (require_semantic and live)
+            else "golden_live_report.json" if live
+            else "golden_live_report.simulation.json"
+        ))
     out.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
     return report
 
@@ -684,21 +802,32 @@ class LiveAuthError(RuntimeError):
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--gate", choices=["smoke-offline", "golden-live", "live-probe"], required=True)
+    ap.add_argument("--gate", choices=["smoke-offline", "golden-live", "semantic-eval", "live-probe"], required=True)
     ap.add_argument("--live", action="store_true", help="استخدم SovereignEG الحقيقي")
+    ap.add_argument("--dry-run-plan", action="store_true", help="فحص جاهزية golden-live دون أي نداء حي أو قاعدة بيانات")
+    ap.add_argument("--baseline", default=None, help="مسار تقرير خط الأساس للمقارنة المدمجة")
     ap.add_argument("--out", default=None, help="مسار تقرير مخصص (افتراضي: تقرير البوابة)")
     ap.add_argument("--limit", type=int, default=None)
     args = ap.parse_args()
 
     if args.out:
         Path(args.out).parent.mkdir(parents=True, exist_ok=True)
-    if args.gate == "smoke-offline":
+    if args.dry_run_plan and args.gate in ("golden-live", "semantic-eval"):
+        report = gate_golden_live_plan(baseline_path=args.baseline)
+    elif args.gate == "smoke-offline":
         report = gate_smoke_offline()
     elif args.gate == "live-probe":
         report = gate_live_probe()
     else:
+        require_semantic = (args.gate == "semantic-eval")
         try:
-            report = gate_golden_live(live=args.live, limit=args.limit, out_path=args.out)
+            report = gate_golden_live(
+                live=args.live,
+                limit=args.limit,
+                out_path=args.out,
+                baseline_path=args.baseline,
+                require_semantic=require_semantic,
+            )
         except Exception as exc:  # noqa: BLE001
             status = getattr(getattr(exc, "response", None), "status_code", None)
             if status in (401, 403):

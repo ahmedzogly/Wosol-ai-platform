@@ -59,38 +59,80 @@ class TextPdfParser:
     name: str = "pypdf"
     ocr: OCRBackend | None = None
 
-    def parse(self, data: bytes, filename: str, mime_type: str) -> ParsedDocument:
+    def parse(self, data: bytes, filename: str, mime_type: str, *, tenant_id: str | None = None) -> ParsedDocument:
         try:
             from pypdf import PdfReader
         except ImportError as exc:  # pragma: no cover
             raise ParserUnavailable("pypdf is not installed") from exc
 
+        from .ocr import DEFAULT_MIN_CONFIDENCE, OCRResult, OCRUnavailable, confidence_warning
+
         reader = PdfReader(io.BytesIO(data))
         pages: list[ParsedPage] = []
         warnings: list[str] = []
         ocr_used = False
+        ocr_confidences: list[float] = []
+        ocr_engine: str | None = None
 
         for idx, page in enumerate(reader.pages[:MAX_PAGES], start=1):
             text = (page.extract_text() or "").strip()
             if len(text) < MIN_TEXT_PER_PAGE:
                 # صفحة مصوّرة أو شبه فارغة
-                if self.ocr and self.ocr.available:
+                if self.ocr and getattr(self.ocr, "available", False):
                     try:
-                        # استخراج الصورة الأساسية للصفحة ثم OCR
                         img_bytes = _first_image_bytes(page)
-                        text, conf = self.ocr.image_to_text(img_bytes)
-                        ocr_used = True
-                        pages.append(ParsedPage(page=idx, text=text, is_ocr=True, confidence=conf))
-                        continue
-                    except ParserUnavailable as exc:
+                        try:
+                            raw_ocr = self.ocr.image_to_text(
+                                img_bytes, tenant_id=tenant_id, filename=filename
+                            )
+                        except TypeError:
+                            raw_ocr = self.ocr.image_to_text(img_bytes)
+                        if isinstance(raw_ocr, OCRResult):
+                            ocr_text = raw_ocr.text.strip()
+                            conf = float(raw_ocr.confidence)
+                            ocr_engine = raw_ocr.engine
+                            for w in raw_ocr.warnings:
+                                warnings.append(f"صفحة {idx}: {w}")
+                        else:
+                            ocr_text, raw_conf = raw_ocr
+                            ocr_text = str(ocr_text or "").strip()
+                            conf = float(raw_conf or 0.0)
+                            ocr_engine = getattr(self.ocr, "name", getattr(self.ocr, "engine", "ocr"))
+                            threshold = float(getattr(self.ocr, "min_confidence", DEFAULT_MIN_CONFIDENCE))
+                            warn = confidence_warning(conf, threshold, engine=str(ocr_engine), page=idx)
+                            if warn:
+                                warnings.append(warn)
+                        if ocr_text:
+                            ocr_used = True
+                            ocr_confidences.append(conf)
+                            pages.append(ParsedPage(
+                                page=idx,
+                                text=ocr_text,
+                                is_ocr=True,
+                                confidence=conf,
+                                section_path=f"صفحة {idx} (OCR)",
+                                location_meta={"kind": "pdf_ocr_page", "page": idx, "engine": ocr_engine},
+                            ))
+                            continue
+                        warnings.append(f"صفحة {idx}: أعاد OCR نصاً فارغاً — وُسمت quarantined")
+                    except (ParserUnavailable, OCRUnavailable) as exc:
                         warnings.append(f"صفحة {idx}: {exc}")
-                warnings.append(f"صفحة {idx}: نص غير كافٍ — تحتاج OCR (وُسمت quarantined)")
-                pages.append(ParsedPage(page=idx, text="", is_ocr=False, confidence=0.0))
+                else:
+                    warnings.append(f"صفحة {idx}: نص غير كافٍ — تحتاج OCR (وُسمت quarantined)")
+                pages.append(ParsedPage(page=idx, text="", is_ocr=False, confidence=0.0,
+                                        section_path=f"صفحة {idx}"))
                 continue
-            pages.append(ParsedPage(page=idx, text=text))
+            pages.append(ParsedPage(page=idx, text=text, section_path=f"صفحة {idx}"))
 
-        return ParsedDocument(pages=pages, mime_type=mime_type or "application/pdf",
-                              ocr_used=ocr_used, warnings=warnings or None)
+        overall_conf = min(ocr_confidences) if ocr_confidences else None
+        return ParsedDocument(
+            pages=pages,
+            mime_type=mime_type or "application/pdf",
+            ocr_used=ocr_used,
+            warnings=warnings or None,
+            ocr_confidence=overall_conf,
+            ocr_engine=ocr_engine if ocr_used else None,
+        )
 
 
 def _first_image_bytes(page) -> bytes:  # pragma: no cover - يتطلب مستنداً مصوّراً حقيقياً
@@ -113,18 +155,28 @@ class DocxParser:
     name: str = "docx"
 
     def parse(self, data: bytes, filename: str, mime_type: str) -> ParsedDocument:
+        from .ingest_api import extract_docx_units
+
         try:
-            import docx  # python-docx
-        except ImportError as exc:  # pragma: no cover
-            raise ParserUnavailable("python-docx is not installed") from exc
-        doc = docx.Document(io.BytesIO(data))
-        parts = [p.text for p in doc.paragraphs if p.text.strip()]
-        for table in doc.tables:
-            for row in table.rows:
-                parts.append(" | ".join(c.text.strip() for c in row.cells))
-        text = "\n".join(parts)
-        return ParsedDocument(pages=[ParsedPage(page=1, text=text)],
-                              mime_type=mime_type or "application/vnd.openxmlformats-officedocument.wordprocessingml.document")
+            units, warnings = extract_docx_units(data)
+        except Exception as exc:  # noqa: BLE001
+            raise ParserUnavailable(str(exc)) from exc
+        pages = [
+            ParsedPage(
+                page=int(u["page"]),
+                text=str(u["text"]),
+                tables=u.get("tables") or None,
+                section_path=u.get("section_path"),
+                location_meta=u.get("location_meta"),
+            )
+            for u in units
+            if str(u.get("text") or "").strip()
+        ]
+        return ParsedDocument(
+            pages=pages,
+            mime_type=mime_type or "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            warnings=warnings or None,
+        )
 
 
 @dataclass
@@ -145,7 +197,15 @@ class XlsxParser:
                 if any(c.strip() for c in cells):
                     lines.append(" | ".join(cells))
                     tables.append([cells])
-            pages.append(ParsedPage(page=i, text="\n".join(lines), tables=tables or None))
+            sheet_title = str(ws.title or f"Sheet{i}")
+            pages.append(ParsedPage(
+                page=i,
+                text="\n".join(lines),
+                tables=tables or None,
+                section_path=f"ورقة {i}: {sheet_title}",
+                location_meta={"kind": "xlsx_sheet", "sheet_index": i, "sheet_name": sheet_title},
+            ))
+        wb.close()
         return ParsedDocument(pages=pages, mime_type=mime_type or
                               "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
 

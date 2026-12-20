@@ -34,7 +34,7 @@ def _fail_closed() -> bool:
 class PgRag:
     """واجهة مطابقة لـ `ArabicRagPipeline` لكن التخزين في PostgreSQL + pgvector."""
 
-    def __init__(self, factory, *, tenant_id: str, embedder=None) -> None:
+    def __init__(self, factory, *, tenant_id: str, embedder=None, ocr=None, reranker=None) -> None:
         from db.repositories import DocumentRepo
         from rag.pg_store import PgVectorStore
 
@@ -43,6 +43,8 @@ class PgRag:
         self.docs = DocumentRepo(factory)
         self.store = PgVectorStore(factory)
         self.embedder = embedder
+        self.ocr = ocr
+        self.reranker = reranker
         self._collections: dict[str, Any] = {}
         self._degraded: str | None = None
         self.aliases: dict[tuple[str, str], str] = {}
@@ -162,16 +164,25 @@ class PgRag:
         sha = hashlib.sha256(data).hexdigest()
         spec = self._spec(tags[0], filename, tenant_id)
         try:
-            parsed = _parse_any(data, filename, mime)
+            parsed = _parse_any(data, filename, mime, ocr=self.ocr, tenant_id=tenant_id)
         except Exception as exc:  # noqa: BLE001
             return DocumentRecord(id=doc_id, filename=filename, mime_type=mime, sha256=sha,
                                   status="failed", error=str(exc))
 
+        warnings = list(parsed.warnings or [])
+        ocr_used = bool(getattr(parsed, "ocr_used", False))
+        ocr_confidence = getattr(parsed, "ocr_confidence", None)
+        ocr_engine = getattr(parsed, "ocr_engine", None)
+
         total_chars = sum(len(p.text) for p in parsed.pages)
         if total_chars == 0 or (parsed.pages and total_chars / len(parsed.pages) < 20):
-            return DocumentRecord(id=doc_id, filename=filename, mime_type=mime, sha256=sha,
-                                  status="quarantined",
-                                  error="no extractable text (likely scanned document without OCR)")
+            return DocumentRecord(
+                id=doc_id, filename=filename, mime_type=mime, sha256=sha,
+                status="quarantined", pages=len(parsed.pages),
+                ocr_used=ocr_used, ocr_confidence=ocr_confidence, ocr_engine=ocr_engine,
+                warnings=warnings,
+                error="؛ ".join(warnings) if warnings else "no extractable text (likely scanned document without OCR)",
+            )
 
         from agents.pii import redact_for_llm
         for page in parsed.pages:
@@ -179,8 +190,12 @@ class PgRag:
 
         chunks = chunk_document(parsed, acl_tags=tags, embedding_model_id=embedder.model_id)
         if not chunks:
-            return DocumentRecord(id=doc_id, filename=filename, mime_type=mime, sha256=sha,
-                                  status="quarantined", error="chunking produced no chunks")
+            return DocumentRecord(
+                id=doc_id, filename=filename, mime_type=mime, sha256=sha,
+                status="quarantined", pages=len(parsed.pages),
+                ocr_used=ocr_used, ocr_confidence=ocr_confidence, ocr_engine=ocr_engine,
+                warnings=warnings, error="chunking produced no chunks",
+            )
 
         vectors = embedder.embed_documents(
             [index_text(c.content) for c in chunks], tenant_id=tenant_id)
@@ -202,13 +217,22 @@ class PgRag:
                               filename=filename, collection=spec)
             if document_id:
                 self.docs.set_external_id(doc_id, str(document_id), tenant_id=tenant_id)
+            if hasattr(self.docs, "update_ocr_meta"):
+                self.docs.update_ocr_meta(
+                    doc_id, tenant_id=tenant_id,
+                    ocr_used=ocr_used, ocr_confidence=ocr_confidence,
+                    ocr_engine=ocr_engine, quality_warnings=warnings,
+                )
             self.docs.set_document_status(doc_id, "indexed")
         except Exception as exc:
             self.docs.set_document_status(doc_id, "failed", f"{type(exc).__name__}: {exc}")
             raise
-        return DocumentRecord(id=doc_id, filename=filename, mime_type=mime, sha256=sha,
-                              status="indexed", pages=len(parsed.pages), chunks=len(rows),
-                              pii_redacted=True)
+        return DocumentRecord(
+            id=doc_id, filename=filename, mime_type=mime, sha256=sha,
+            status="indexed", pages=len(parsed.pages), chunks=len(rows),
+            ocr_used=ocr_used, ocr_confidence=ocr_confidence, ocr_engine=ocr_engine,
+            pii_redacted=True, warnings=warnings,
+        )
 
     # ---------------------- معرّفات خارجية ↔ UUID ----------------------
     def _bind_alias(self, external: str | None, internal: str, tenant_id: str) -> None:
@@ -233,7 +257,7 @@ class PgRag:
             cur.execute("DELETE FROM documents WHERE id = %s AND tenant_id = %s", (doc_id, tenant_id))
 
     # ------------------------- القراءة (search) -------------------------
-    def search(self, query: str, *, ctx, policies, top_k: int = 8):
+    def search(self, query: str, *, ctx, policies, top_k: int = 8, use_rerank: bool | None = None):
         from rag.acl import build_filter
         from rag.arabic_normalize import index_text
 
@@ -261,6 +285,9 @@ class PgRag:
             self._degraded = f"embedding provider failed: {type(exc).__name__}"
             raise RuntimeError(f"تعذّر إنشاء تضمين حقيقي للسؤال: {type(exc).__name__}") from exc
 
+        do_rerank = self.reranker is not None if use_rerank is None else (use_rerank and self.reranker is not None)
+        candidate_k = max(top_k * 3, top_k) if do_rerank else top_k
+
         merged: list[Any] = []
         seen: set[str] = set()
         for spec in candidate_specs:
@@ -271,12 +298,23 @@ class PgRag:
                     expected=(spec.embedding_model_id, spec.embedding_dim),
                     got=(embedder.model_id, len(vector)))
             for hit in self.store.search(query_vector=vector, query_text=index_text(query),
-                                         acl=acl, top_k=top_k, index=spec,
+                                         acl=acl, top_k=candidate_k, index=spec,
                                          model_id=embedder.model_id):
                 if hit.chunk_id not in seen:
                     seen.add(hit.chunk_id)
                     merged.append(self.map_hit(hit, acl.tenant_id))
         merged.sort(key=lambda h: h.score, reverse=True)
+        if do_rerank and self.reranker is not None and merged:
+            try:
+                scores = self.reranker.rerank(
+                    query, [h.snippet for h in merged], tenant_id=acl.tenant_id
+                )
+            except TypeError:
+                scores = self.reranker.rerank(query, [h.snippet for h in merged])
+            if scores is not None and len(scores) == len(merged):
+                for hit, score in zip(merged, scores):
+                    hit.rerank_score = float(score)
+                merged.sort(key=lambda h: h.rerank_score if h.rerank_score is not None else 0.0, reverse=True)
         return merged[:top_k]
 
 
@@ -330,30 +368,67 @@ def _as_uuid(value: Any, tenant_id: str | None = None) -> str | None:
         return str(uuid.uuid5(namespace, str(value)))
 
 
-def _parse_any(data: bytes, filename: str, mime: str):
-    """يستخدم معالج CPU الموحّد (WP-7) للصيغ المكتبية، ويعود للمحلل القديم للنص.
+def _parse_any(data: bytes, filename: str, mime: str, *, ocr=None, tenant_id: str | None = None):
+    """محلل موحّد يحفظ أرقام الصفحات وأوراق العمل الحقيقية ويدعم OCR لـ PDF المصوّر."""
+    import io
 
-    لماذا؟ `pick_parser` القديم يتعامل مع PDF/صور فقط؛ فتح DOCX/XLSX/CSV كان
-    يُنتج مستنداً فارغاً. المعالج الجديد يغلّف كل الصيغ ويرفض المشفّر بوضوح.
-    """
     from rag.ports import ParsedDocument, ParsedPage
 
     ext = filename.rsplit(".", 1)[-1].lower() if "." in filename else ""
     if ext in {"txt", "md"}:
         from rag.parsers import pick_parser
         return pick_parser(filename, mime).parse(data, filename, mime)
+
     from rag.ingest_api import IngestRejected, extract
+
+    if ext == "pdf":
+        from pypdf import PdfReader
+        from pypdf.errors import FileNotDecryptedError
+        from rag.parsers import TextPdfParser
+
+        try:
+            reader = PdfReader(io.BytesIO(data))
+            if reader.is_encrypted and reader.decrypt("") == 0:
+                raise IngestRejected("ملف PDF مشفّر بكلمة مرور — أزل الحماية ثم أعد الرفع")
+        except IngestRejected:
+            raise
+        except FileNotDecryptedError as exc:
+            raise IngestRejected("ملف PDF مشفّر بكلمة مرور — أزل الحماية ثم أعد الرفع") from exc
+        except Exception as exc:  # noqa: BLE001
+            raise IngestRejected(f"تعذّر قراءة PDF: {type(exc).__name__}") from exc
+        return TextPdfParser(ocr=ocr).parse(data, filename, mime, tenant_id=tenant_id)
 
     try:
         out = extract(data, filename, mime_type=mime)
     except IngestRejected:
         raise
-    pages = max(out.pages or 1, 1)
-    per = max(len(out.text) // pages, 1)
-    page_objs = [ParsedPage(page=i + 1, text=out.text[i * per:(i + 1) * per])
-                 for i in range(pages)]
-    return ParsedDocument(pages=page_objs, mime_type=mime or "application/octet-stream",
-                          ocr_used=False, warnings=list(out.warnings))
+
+    if out.units:
+        page_objs = [
+            ParsedPage(
+                page=int(u["page"]),
+                text=str(u["text"]),
+                tables=u.get("tables") or None,  # type: ignore[arg-type]
+                section_path=u.get("section_path"),  # type: ignore[arg-type]
+                location_meta=u.get("location_meta"),  # type: ignore[arg-type]
+            )
+            for u in out.units
+            if str(u.get("text") or "").strip()
+        ]
+        if page_objs:
+            return ParsedDocument(
+                pages=page_objs,
+                mime_type=mime or "application/octet-stream",
+                ocr_used=False,
+                warnings=list(out.warnings) or None,
+            )
+
+    return ParsedDocument(
+        pages=[ParsedPage(page=1, text=out.text, tables=out.tables or None, section_path="ورقة 1")],
+        mime_type=mime or "application/octet-stream",
+        ocr_used=False,
+        warnings=list(out.warnings) or None,
+    )
 
 
 def _tier_value(tier: Any) -> str | None:

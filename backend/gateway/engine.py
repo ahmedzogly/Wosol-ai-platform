@@ -13,6 +13,7 @@ backend/gateway/engine.py  ·  Agent 02
 """
 from __future__ import annotations
 
+import base64
 import json
 import os
 import threading
@@ -244,6 +245,87 @@ class HttpDiscovery:
             raise ValueError("embedding provider returned invalid token usage")
         return {"vectors": vectors, "tokens": int(tokens),
                 "latency_ms": int(elapsed), "model": body.get("model", model)}
+
+    def vision_ocr(self, url: str, api_key: str, payload: dict) -> dict:
+        """نداء رؤية/OCR متوافق مع OpenAI يعيد النص + درجة الثقة + usage."""
+        started = time.perf_counter()
+        r = self._client.post(url, headers={"Authorization": f"Bearer {api_key}"}, json=payload)
+        if r.status_code in (301, 302, 307, 308):
+            raise SSRFError("provider attempted a redirect — refused")
+        r.raise_for_status()
+        body = r.json() or {}
+        usage = body.get("usage")
+        if not isinstance(usage, dict) or not {"prompt_tokens", "completion_tokens"}.issubset(usage):
+            raise ValueError("vision_ocr provider response is missing actual token usage")
+        text = ""
+        confidence = body.get("confidence")
+        if body.get("choices"):
+            message = body["choices"][0].get("message") or {}
+            content = message.get("content")
+            if isinstance(content, str):
+                text = content
+            elif isinstance(content, list):
+                text = "\n".join(str(part.get("text", "")) for part in content if isinstance(part, dict))
+        if confidence is None and text.strip().startswith("{"):
+            try:
+                parsed = json.loads(text)
+                if isinstance(parsed, dict) and "text" in parsed:
+                    text = str(parsed.get("text") or "")
+                    confidence = parsed.get("confidence")
+            except json.JSONDecodeError:
+                pass
+        tokens_in = int(usage["prompt_tokens"])
+        tokens_out = int(usage["completion_tokens"])
+        if tokens_in < 0 or tokens_out < 0:
+            raise ValueError("vision_ocr provider returned invalid token usage")
+        conf_val = 0.85 if confidence is None else max(0.0, min(1.0, float(confidence)))
+        return {
+            "text": text.strip(),
+            "confidence": conf_val,
+            "tokens_in": tokens_in,
+            "tokens_out": tokens_out,
+            "latency_ms": int((time.perf_counter() - started) * 1000),
+            "model": body.get("model", payload.get("model")),
+        }
+
+    def rerank(self, url: str, api_key: str, model: str, query: str, documents: list[str]) -> dict:
+        """نداء rerank متوافق مع نقاط نهاية Cohere/TEI/OpenAI-compatible."""
+        started = time.perf_counter()
+        r = self._client.post(
+            url,
+            headers={"Authorization": f"Bearer {api_key}"},
+            json={"model": model, "query": query, "documents": documents, "texts": documents},
+        )
+        elapsed = (time.perf_counter() - started) * 1000
+        if r.status_code in (301, 302, 307, 308):
+            raise SSRFError("provider attempted a redirect — refused")
+        r.raise_for_status()
+        body = r.json()
+        scores = [0.0] * len(documents)
+        if isinstance(body, dict) and isinstance(body.get("scores"), list):
+            if len(body["scores"]) != len(documents):
+                raise ValueError("rerank provider returned mismatched score count")
+            scores = [float(x) for x in body["scores"]]
+            model_out = body.get("model", model)
+            usage = body.get("usage") or {}
+        elif isinstance(body, dict) and isinstance(body.get("results"), list):
+            for row in body["results"]:
+                idx = int(row["index"])
+                if 0 <= idx < len(documents):
+                    scores[idx] = float(row.get("relevance_score", row.get("score", 0.0)))
+            model_out = body.get("model", model)
+            usage = body.get("usage") or {}
+        elif isinstance(body, list):
+            for row in body:
+                idx = int(row["index"])
+                if 0 <= idx < len(documents):
+                    scores[idx] = float(row.get("relevance_score", row.get("score", 0.0)))
+            model_out = model
+            usage = {}
+        else:
+            raise ValueError("rerank provider returned malformed payload")
+        tokens = int(usage.get("prompt_tokens", usage.get("total_tokens", 0)) or 0)
+        return {"scores": scores, "tokens": max(0, tokens), "latency_ms": int(elapsed), "model": model_out}
 
 
 def provider_failure_code(exc: Exception) -> str:
@@ -1348,3 +1430,165 @@ class SovereignModelGateway:
             task_profile=task_profile, messages=messages,
             requested_tier=requested_tier, tenant_id=tenant_id,
             max_tokens=max_tokens, temperature=temperature)
+
+    # --------------------- WP-6: vision_ocr و rerank ---------------------
+    def vision_ocr(
+        self,
+        *,
+        image_bytes: bytes,
+        mime_type: str = "image/png",
+        prompt: str = (
+            "استخرج النص العربي والأرقام من هذه الصورة حرفياً دون اختصار أو إضافة. "
+            "أعد JSON بالشكل {\"text\": \"...\", \"confidence\": 0.95} إن أمكن."
+        ),
+        requested_tier: Tier | str | None = None,
+        tenant_id: str | None = None,
+        filename: str = "",
+        max_tokens: int = 2048,
+    ) -> dict[str, Any]:
+        """استخراج نص من صورة PDF عبر مسار `vision_ocr` مع احترام السيادة والميزانية الذرّية."""
+        requested = (Tier.parse(requested_tier) if requested_tier is not None
+                     else self._tenant_ceiling(tenant_id))
+        try:
+            provider, route = self.decide("vision_ocr", requested, tenant_id)
+        except PolicyViolation as exc:
+            self._audit({"action": "route.denied", "tenant_id": tenant_id,
+                         "sovereignty_tier": requested.label, "code": exc.code,
+                         "task_profile": "vision_ocr"})
+            raise
+        if provider.sealed is None:
+            raise PolicyViolation("provider has no sealed API key", requested_tier=requested,
+                                  code="NO_ELIGIBLE_PROVIDER")
+        estimated_in = max(256, len(image_bytes) // 32 + len(prompt.encode("utf-8")) // 3)
+        projected_cost = self.cost_model.chat_cost(
+            estimated_in, max_tokens,
+            cost_in_per_1k=route.cost_in_per_1k,
+            cost_out_per_1k=route.cost_out_per_1k)
+        b64 = base64.b64encode(image_bytes).decode("ascii")
+        payload = {
+            "model": route.model_name,
+            "messages": [{
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": prompt},
+                    {"type": "image_url", "image_url": {"url": f"data:{mime_type};base64,{b64}"}},
+                ],
+            }],
+            "max_tokens": max_tokens,
+            "temperature": 0.0,
+        }
+        key = open_sealed(provider.sealed, self._kek, provider_slug=provider.slug,
+                          tenant_id=provider.tenant_id)
+        reservation = None
+        try:
+            reservation = self._reserve_budget(
+                tenant_id=tenant_id, estimated_cost_egp=projected_cost,
+                provider=provider, route=route, requested=requested)
+            endpoint = self._provider_endpoint(provider, "/chat/completions")
+            result = self._transport.vision_ocr(endpoint, key, payload)
+        except Exception as exc:  # noqa: BLE001
+            self._release_budget(reservation, tenant_id)
+            if not isinstance(exc, PolicyViolation):
+                self._audit({"action": f"vision_ocr.provider_failed:{provider_failure_code(exc)}",
+                             "tenant_id": tenant_id, "provider_id": provider.id,
+                             "model_name": route.model_name,
+                             "sovereignty_tier": provider.tier.label, "cost_egp": 0.0,
+                             "filename": filename})
+            raise
+        finally:
+            del key
+
+        try:
+            cost = self.cost_model.chat_cost(
+                int(result["tokens_in"]), int(result["tokens_out"]),
+                cost_in_per_1k=route.cost_in_per_1k,
+                cost_out_per_1k=route.cost_out_per_1k)
+        except Exception:
+            self._settle_budget(reservation, tenant_id, projected_cost)
+            raise
+        self._settle_budget(reservation, tenant_id, cost)
+        self._audit({"action": "vision_ocr.completion", "tenant_id": tenant_id,
+                     "provider_id": provider.id, "model_name": route.model_name,
+                     "sovereignty_tier": provider.tier.label, "cost_egp": cost,
+                     "usage": {"prompt_tokens": result["tokens_in"],
+                               "completion_tokens": result["tokens_out"]},
+                     "confidence": result.get("confidence", 0.0),
+                     "latency_ms": result.get("latency_ms", 0),
+                     "filename": filename})
+        return {
+            "text": str(result.get("text") or ""),
+            "confidence": float(result.get("confidence", 0.0)),
+            "provider_id": provider.id,
+            "provider_slug": provider.slug,
+            "model": route.model_name,
+            "sovereignty_tier": provider.tier.label,
+            "cost_egp": cost,
+            "usage": {"prompt_tokens": result["tokens_in"], "completion_tokens": result["tokens_out"]},
+            "latency_ms": result.get("latency_ms", 0),
+        }
+
+    def rerank(
+        self,
+        *,
+        query: str,
+        documents: list[str],
+        requested_tier: Tier | str | None = None,
+        tenant_id: str | None = None,
+    ) -> dict[str, Any]:
+        """إعادة ترتيب دلالية عبر مسار `rerank` في البوابة مع احترام السيادة والميزانية."""
+        requested = (Tier.parse(requested_tier) if requested_tier is not None
+                     else self._tenant_ceiling(tenant_id))
+        try:
+            provider, route = self.decide("rerank", requested, tenant_id)
+        except PolicyViolation as exc:
+            self._audit({"action": "route.denied", "tenant_id": tenant_id,
+                         "sovereignty_tier": requested.label, "code": exc.code,
+                         "task_profile": "rerank"})
+            raise
+        if provider.sealed is None:
+            raise PolicyViolation("provider has no sealed API key", requested_tier=requested,
+                                  code="NO_ELIGIBLE_PROVIDER")
+        estimate_tokens = sum(len(d.encode("utf-8")) + 4 for d in documents) + len(query.encode("utf-8"))
+        projected_cost = estimate_cost_egp(estimate_tokens, 0,
+                                           route.cost_in_per_1k, route.cost_out_per_1k)
+        key = open_sealed(provider.sealed, self._kek, provider_slug=provider.slug,
+                          tenant_id=provider.tenant_id)
+        reservation = None
+        try:
+            reservation = self._reserve_budget(
+                tenant_id=tenant_id, estimated_cost_egp=projected_cost,
+                provider=provider, route=route, requested=requested)
+            endpoint = self._provider_endpoint(provider, "/rerank")
+            result = self._transport.rerank(endpoint, key, route.model_name, query, documents)
+        except Exception as exc:  # noqa: BLE001
+            self._release_budget(reservation, tenant_id)
+            if not isinstance(exc, PolicyViolation):
+                self._audit({"action": f"rerank.provider_failed:{provider_failure_code(exc)}",
+                             "tenant_id": tenant_id, "provider_id": provider.id,
+                             "model_name": route.model_name,
+                             "sovereignty_tier": provider.tier.label, "cost_egp": 0.0})
+            raise
+        finally:
+            del key
+
+        scores = list(result.get("scores") or [])
+        if len(scores) != len(documents):
+            self._settle_budget(reservation, tenant_id, projected_cost)
+            raise ValueError(f"rerank returned {len(scores)} scores for {len(documents)} documents")
+        cost = estimate_cost_egp(int(result.get("tokens") or 0), 0,
+                                 route.cost_in_per_1k, route.cost_out_per_1k)
+        self._settle_budget(reservation, tenant_id, cost)
+        self._audit({"action": "rerank.completion", "tenant_id": tenant_id,
+                     "provider_id": provider.id, "model_name": route.model_name,
+                     "sovereignty_tier": provider.tier.label, "cost_egp": cost,
+                     "usage": {"tokens": int(result.get("tokens") or 0)},
+                     "latency_ms": result.get("latency_ms", 0)})
+        return {
+            "scores": [float(s) for s in scores],
+            "provider_id": provider.id,
+            "provider_slug": provider.slug,
+            "model": route.model_name,
+            "sovereignty_tier": provider.tier.label,
+            "cost_egp": cost,
+            "latency_ms": result.get("latency_ms", 0),
+        }

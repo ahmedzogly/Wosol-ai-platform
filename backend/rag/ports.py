@@ -27,6 +27,8 @@ class ParsedPage:
     tables: list[list[list[str]]] | None = None
     is_ocr: bool = False
     confidence: float | None = None
+    section_path: str | None = None
+    location_meta: dict[str, object] | None = None
 
 
 @dataclass
@@ -35,6 +37,8 @@ class ParsedDocument:
     mime_type: str
     ocr_used: bool = False
     warnings: list[str] | None = None
+    ocr_confidence: float | None = None
+    ocr_engine: str | None = None
 
     @property
     def full_text(self) -> str:

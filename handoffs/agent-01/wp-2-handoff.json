@@ -1,0 +1,40 @@
+{
+  "agent_id": "Agent-01-WP",
+  "phase": "P1",
+  "branch": "feat/v1.1-hardening",
+  "deliverables": [
+    "scripts/rotate_kek.py: env-only KEKs/DSN, SELECT FOR UPDATE, atomic transaction, verification, rollback, and --dry-run",
+    "backend/tests/security/test_rotate_kek.py: isolated transaction tests; 5 passed",
+    "backend/security_boot.py and backend/tests/security/test_boot_and_secrets.py: production weak-password and OIDC fail-closed checks; guard tests run offline",
+    "infra/keycloak/realm-dev.json and infra/keycloak/realm-prod.json: separated realms; production realm has no test users or static client secrets",
+    "scripts/keycloak_entrypoint.sh: production refuses development realm and weak Keycloak/PostgreSQL credentials",
+    "infra/.env.example, .gitignore, docker-compose.yml, quickstart scripts, README.md, docs/LOCAL_RUNBOOK.md, docs/SECRETS_AND_KEK_ROTATION.md",
+    "docs/V1.1_HARDENING_TRACKER.md: AC-P1-05 through AC-P1-08 closed; totals P1 8/12 (66.67%), overall 14/53 (26.42%); WP-5 Redis multi-worker note recorded",
+    "git status --short immediately after implementation commit and before this report artifact: empty (clean)",
+    "git status --short after this report artifact: ?? handoffs/agent-01/wp-2-handoff.json",
+    "git log -n 2 --oneline: f8a66ac (HEAD -> feat/v1.1-hardening) Harden WP-2 environment and key rotation; f581f5f Harden edge Nginx tenant rate limits"
+  ],
+  "contracts_touched": [],
+  "tests_passed": true,
+  "test_summary": {
+    "total": 313,
+    "passed": 311,
+    "coverage": "Offline pytest with WeasyPrint DLL runtime: 311 passed, 2 deselected, 0 failed; targeted rotation/boot tests: 67 passed, 2 deselected; scripts/validate_compose.py passed for all 3 profiles. One pre-existing short-JWT HMAC warning."
+  },
+  "security_checks": {
+    "no_hardcoded_secrets": true,
+    "ssrf_protection_verified": true,
+    "sovereignty_policy_enforced": true,
+    "llm_calls_go_through_gateway": true,
+    "acl_filter_enforced": true,
+    "pii_redaction_verified": true
+  },
+  "known_limitations": [
+    "No live KEK was rotated and no connection was made to the sovereign database. The owner must execute the documented procedure in docs/SECRETS_AND_KEK_ROTATION.md after an approved backup and maintenance window.",
+    "Path-only checks found both root .env and infra/.env present and untracked/ignored. Neither file was read; the owner should manually remove or safely archive the root .env.",
+    "No Docker services were started or stopped; Compose was checked with scripts/validate_compose.py, not docker compose config or a live deployment.",
+    "Two pre-existing tests that import the app and require a database were deselected; all startup-guard tests relevant to WP-2 ran without PostgreSQL.",
+    "The handoff JSON is a post-commit artifact and remains untracked; the implementation and tracker are committed together in f8a66ac."
+  ],
+  "ready_for_review": true
+}

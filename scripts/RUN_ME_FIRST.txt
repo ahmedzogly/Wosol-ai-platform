@@ -1,0 +1,27 @@
+وصول | Wosol AI — v1.0.0
+=================================================
+
+أمر واحد للتشغيل:
+
+    bash scripts/local_quickstart.sh
+
+ثم افتح:  http://localhost:4173     (الواجهة العربية RTL)
+
+ما يفعله السكربت:
+  1. ينشئ infra/.env (صلاحيات 600، مفاتيح مولَّدة عشوائياً — لا سرّ في الكود).
+  2. يشغّل PostgreSQL على 127.0.0.1:55432 ويطبّق المخطط والترحيلات والبذور.
+  3. يرفع الـ API على http://localhost:8420.
+  4. يفحص /healthz و /v1/admin/providers و CORS من أصل الواجهة فعلياً.
+  5. يطبع العناوين وأمر بوابة الجودة.
+
+بلا أسئلة:      bash scripts/local_quickstart.sh --yes
+بـ Docker:      docker compose --env-file infra/.env --profile sovereign-lite up -d --build
+الدليل الكامل:  docs/LOCAL_RUNBOOK.md
+الاعتماد:       docs/SIGN_OFF_v1.0.0.md
+
+الاختبارات (310، كلها ناجحة):
+    cd backend && DATABASE_DSN=postgresql://postgres@127.0.0.1:55432/sovereign_test \
+      python3 -m pytest
+
+ملاحظة صدق: بوابة Golden-Live والسرد بنموذج حي وتكلفة الإنتاج تحتاج
+SOVEREIGNEG_API_KEY في البيئة (أو vLLM على GPU) — كل ما عدا ذلك مُختبر محلياً.

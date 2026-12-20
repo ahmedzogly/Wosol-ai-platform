@@ -67,11 +67,84 @@ def test_production_with_weak_db_password_refuses_to_start():
     assert "DATABASE_DSN" in str(exc.value)
 
 
-def test_production_with_good_config_starts():
+@pytest.mark.parametrize("egress_mode", ["air_gapped", "restricted", "egypt_sovereign"])
+def test_production_accepts_supported_egress_modes(egress_mode):
     report = run_startup_guard(_env(APP_ENV="production", DEMO_AUTH_ENABLED="false",
-                                   PROVIDER_KEY_ENC_KEY=GOOD_KEK, EGRESS_MODE="air_gapped",
-                                   DATABASE_DSN="postgresql://app:S7rong#Pass@db:5432/x"))
+                                   PROVIDER_KEY_ENC_KEY=GOOD_KEK, EGRESS_MODE=egress_mode,
+                                   OIDC_ISSUER="https://idp.example/realms/sovereign",
+                                   DATABASE_DSN="postgresql://u:S7rong#Pass@db:5432/x"))
     assert report.ok
+
+
+def _valid_production_env(**over):
+    env = _env(
+        APP_ENV="production", DEMO_AUTH_ENABLED="false",
+        PROVIDER_KEY_ENC_KEY=GOOD_KEK, EGRESS_MODE="air_gapped",
+        OIDC_ISSUER="https://idp.example/realms/sovereign",
+        DATABASE_DSN="postgresql://app:S7rong!Pass@db:5432/x",
+        KC_ADMIN_PASSWORD="Kc!Strong-OnlyForTest",
+        POSTGRES_PASSWORD="Pg!Strong-OnlyForTest",
+    )
+    env.update(over)
+    return env
+
+
+def test_enterprise_full_requires_oidc_issuer_outside_production():
+    env = _env(APP_ENV="development", DEMO_AUTH_ENABLED="false",
+               DEPLOYMENT_PROFILE="enterprise-full")
+    with pytest.raises(StartupGuardError) as exc:
+        run_startup_guard(env)
+    assert "OIDC_ISSUER" in str(exc.value)
+
+    env["OIDC_ISSUER"] = "https://idp.example/realms/sovereign"
+    assert run_startup_guard(env).ok
+
+
+def test_production_without_demo_auth_requires_oidc_issuer():
+    env = _valid_production_env()
+    env.pop("OIDC_ISSUER")
+    with pytest.raises(StartupGuardError) as exc:
+        run_startup_guard(env)
+    assert "OIDC_ISSUER" in str(exc.value)
+
+
+@pytest.mark.parametrize("variable", [
+    "KC_ADMIN_PASSWORD", "KC_BOOTSTRAP_ADMIN_PASSWORD",
+    "KEYCLOAK_ADMIN_PASSWORD", "KC_DB_PASSWORD", "POSTGRES_PASSWORD",
+])
+@pytest.mark.parametrize("password", [
+    "DevOnly!Change123", "admin", "change-me", "postgres", "password",
+    "REPLACE_WITH_STRONG_PASSWORD", "YOUR_STRONG_PASSWORD",
+])
+def test_production_rejects_known_keycloak_and_postgres_passwords(variable, password):
+    env = _valid_production_env()
+    env[variable] = password
+    with pytest.raises(StartupGuardError) as exc:
+        run_startup_guard(env)
+    assert variable in str(exc.value)
+
+
+@pytest.mark.parametrize("password", [
+    "DevOnly!Change123", "admin", "change-me", "postgres", "password",
+    "REPLACE_WITH_STRONG_PASSWORD",
+])
+def test_production_rejects_known_passwords_embedded_in_database_dsn(password):
+    env = _valid_production_env()
+    env["DATABASE_DSN"] = f"postgresql://app:{password}@db:5432/x"
+    with pytest.raises(StartupGuardError) as exc:
+        run_startup_guard(env)
+    assert "DATABASE_DSN" in str(exc.value)
+
+
+@pytest.mark.parametrize("dsn", [
+    "postgresql://db:5432/x?user=app&password=admin",
+    "host=db user=app password='change-me' dbname=x",
+])
+def test_production_rejects_weak_password_in_supported_dsn_forms(dsn):
+    env = _valid_production_env(DATABASE_DSN=dsn)
+    with pytest.raises(StartupGuardError) as exc:
+        run_startup_guard(env)
+    assert "DATABASE_DSN" in str(exc.value)
 
 
 def test_production_with_bad_kek_length_refuses():
@@ -140,8 +213,13 @@ def test_api_validation_error_and_401_do_not_echo_secret():
     # 401: هوية مجهولة
     r401 = client.get("/v1/admin/providers", headers={"x-demo-user": "nobody"})
     assert r401.status_code == 401 and FAKE_KEY not in r401.text
-    # 422: base_url غير صالح مع مفتاح في الحمولة
-    bad = {**body, "base_url": "http://169.254.169.254/v1"}
+    # global_cloud يُرفض قبل الوصول إلى SSRF في وضع السيادة الأعلى.
+    blocked = client.post("/v1/admin/providers", json=body,
+                          headers={"x-demo-user": "auditor"})
+    assert blocked.status_code == 403 and FAKE_KEY not in blocked.text
+    # 422: URL غير صالح مع tier مسموح حتى يصل التنفيذ إلى حارس SSRF.
+    bad = {**body, "base_url": "http://169.254.169.254/v1",
+           "sovereignty_tier": "air_gapped"}
     r422 = client.post("/v1/admin/providers", json=bad, headers={"x-demo-user": "auditor"})
     assert r422.status_code == 422 and FAKE_KEY not in r422.text
     # سجل التدقيق لا يحتوي المفتاح

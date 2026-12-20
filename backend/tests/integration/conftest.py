@@ -1,72 +1,97 @@
-"""تهيئة اختبارات التكامل: قاعدة PostgreSQL حقيقية فقط — لا InMemory ولا SQLite.
-
-قاعدة صارمة (WO-2026-RC2A §AC-1): إذا لم يوجد DATABASE_DSN صالح لـ PostgreSQL،
-تُتخطى اختبارات التكامل بـ `pytest.skip` صريحة (لا تُحسب كنجاح).
-"""
+"""تهيئة تكامل حقيقية: PostgreSQL 16 + pgvector على قاعدة sovereign_test فقط."""
 from __future__ import annotations
 
 import os
-import subprocess
 import sys
 import uuid
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import pytest
 
 ROOT = Path(__file__).resolve().parents[3]
-BACKEND = ROOT / "backend"
+if not (ROOT / "infra" / "migrations").is_dir():
+    ROOT = Path(__file__).resolve().parents[2]
+BACKEND = ROOT / "backend" if (ROOT / "backend").is_dir() else ROOT
 sys.path.insert(0, str(BACKEND))
 
-DSN = os.getenv("DATABASE_DSN", "postgresql://postgres@127.0.0.1:55432/sovereign_test")
-os.environ.setdefault("DATABASE_DSN", DSN)
+WP4_TEST_DSN = os.getenv("WP4_TEST_DATABASE_DSN")
+WP5_TEST_DSN = os.getenv("WP5_TEST_DATABASE_DSN")
+WP7_TEST_DSN = os.getenv("WP7_TEST_DATABASE_DSN")
+DSN = WP7_TEST_DSN or WP5_TEST_DSN or WP4_TEST_DSN or os.getenv("DATABASE_DSN") or os.getenv("DB_DSN")
+requires_pg = pytest.mark.integration
 
 
-def _psql_bin() -> str:
-    return os.getenv("PG_BIN", "/home/user/.cache/pgsrv/bin")
-
-
-def _pg_up() -> bool:
-    try:
-        subprocess.run([os.path.join(_psql_bin(), "pg_isready"), "-h", "127.0.0.1", "-p", "55432"],
-                       check=True, capture_output=True, timeout=5)
-        return True
-    except Exception:  # noqa: BLE001
+def _is_isolated_loopback(dsn_value: str) -> bool:
+    parsed = urlsplit(dsn_value)
+    if parsed.scheme not in {"postgres", "postgresql"} or parsed.path.lstrip("/") != "sovereign_test":
         return False
-
-
-PG_AVAILABLE = _pg_up()
-requires_pg = pytest.mark.skipif(not PG_AVAILABLE, reason="PostgreSQL not available on 127.0.0.1:55432")
+    if WP4_TEST_DSN is not None and parsed.hostname == "127.0.0.1" and parsed.port == 55432:
+        return True
+    if WP5_TEST_DSN is not None and parsed.hostname == "127.0.0.1" and parsed.port == 55433:
+        return True
+    if WP7_TEST_DSN is not None and parsed.hostname == "127.0.0.1" and parsed.port == 55434:
+        return True
+    return False
 
 
 @pytest.fixture(scope="session")
 def dsn() -> str:
-    if not PG_AVAILABLE:
-        pytest.skip("PostgreSQL not available")
+    if not DSN:
+        raise RuntimeError("غير منفّذ — السبب الدقيق: DATABASE_DSN/DB_DSN غير مضبوط لقاعدة Docker sovereign_test")
+    parsed = urlsplit(DSN)
+    common = (parsed.scheme in {"postgres", "postgresql"}
+              and parsed.path.lstrip("/") == "sovereign_test")
+    service_dsn = parsed.hostname == "postgres" and parsed.port in (None, 5432)
+    isolated_loopback_dsn = _is_isolated_loopback(DSN)
+    if not common or not (service_dsn or isolated_loopback_dsn):
+        raise RuntimeError(
+            "رفض الاختبار: يلزم postgres/sovereign_test أو WP4/WP5 isolated loopback DSN "
+            "على 127.0.0.1:55432 أو 127.0.0.1:55433 للحاوية المعزولة")
     return DSN
 
 
 @pytest.fixture(scope="session", autouse=True)
 def fresh_database(dsn):
-    """ينشئ قاعدة اختبار نظيفة من العقد كل جلسة (schema + seed)."""
-    if not PG_AVAILABLE:
-        yield
-        return
-    admin = dsn.rsplit("/", 1)[0] + "/postgres"
-    dbname = dsn.rsplit("/", 1)[1]
-    bin_ = _psql_bin()
-    subprocess.run([f"{bin_}/psql", admin, "-q", "-c", f'DROP DATABASE IF EXISTS "{dbname}" WITH (FORCE)'],
-                   check=True, capture_output=True)
-    subprocess.run([f"{bin_}/psql", admin, "-q", "-c", f'CREATE DATABASE "{dbname}"'],
-                   check=True, capture_output=True)
-    subprocess.run([f"{bin_}/psql", dsn, "-q", "-v", "ON_ERROR_STOP=1",
-                    "-f", str(ROOT / "contracts" / "db_schema.sql")], check=True, capture_output=True)
-    # ترحيلات غير كاسرة فوق العقد المجمّد (مثل documents.external_id)
-    migrations = sorted((ROOT / "infra" / "migrations").glob("*.sql"))
-    for mig in migrations:
-        subprocess.run([f"{bin_}/psql", dsn, "-q", "-v", "ON_ERROR_STOP=1", "-f", str(mig)],
-                       check=True, capture_output=True)
+    """يتحقق من PostgreSQL 16 الحقيقي ويعيد تهيئة بيانات sovereign_test فقط."""
+    import psycopg
+    from psycopg.rows import dict_row
+
+    with psycopg.connect(dsn, row_factory=dict_row, autocommit=True) as conn, conn.cursor() as cur:
+        cur.execute("SELECT current_database() AS db, current_setting('server_version_num')::int AS version")
+        server = cur.fetchone()
+        if server["db"] != "sovereign_test":
+            raise RuntimeError("رفض الاختبار: الاتصال لم يصل إلى قاعدة sovereign_test")
+        if server["version"] < 160000 or server["version"] >= 170000:
+            raise RuntimeError(f"يتطلب الاختبار PostgreSQL 16؛ الإصدار الفعلي={server['version']}")
+        cur.execute("SELECT to_regclass('public.audit_log') AS audit_log")
+        if cur.fetchone()["audit_log"] is None:
+            if not _is_isolated_loopback(dsn):
+                raise RuntimeError(
+                    "مخطط sovereign_test غير مهيأ؛ أرفض إنشاء مخطط على أي قاعدة غير حاوية الاختبار المعزولة")
+            cur.execute("CREATE EXTENSION IF NOT EXISTS vector")
+            contract = (ROOT / "contracts" / "db_schema.sql").read_text(encoding="utf-8")
+            contract_sql = "\n".join(
+                line for line in contract.splitlines()
+                if not line.lstrip().startswith("\\")
+                and "DROP COLUMN embedding" not in line
+            )
+            cur.execute(contract_sql, prepare=False)
+
+        cur.execute("SELECT extversion FROM pg_extension WHERE extname = 'vector'")
+        if cur.fetchone() is None:
+            raise RuntimeError("قاعدة sovereign_test لا تحتوي امتداد pgvector")
+
+        for migration in sorted((ROOT / "infra" / "migrations").glob("*.sql")):
+            cur.execute(migration.read_text(encoding="utf-8"), prepare=False)
+
+        cur.execute("SELECT tablename FROM pg_tables WHERE schemaname='public' ORDER BY tablename")
+        tables = [row["tablename"] for row in cur.fetchall()]
+        cur.execute("ALTER TABLE audit_log DISABLE TRIGGER USER")
+        for table in tables:
+            cur.execute(f'TRUNCATE TABLE "{table}" RESTART IDENTITY CASCADE')
+        cur.execute("ALTER TABLE audit_log ENABLE TRIGGER USER")
     yield
-    # لا نحذف القاعدة بعد الجلسة: التقرير قد يحتاج قراءتها
 
 
 @pytest.fixture()

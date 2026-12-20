@@ -140,17 +140,22 @@ def test_mixed_models_in_one_document_rejected(seeded):
                                document_id=seeded["fin_doc"], collection=seeded["spec_fin"])
 
 
-def test_768_vector_rejected_by_column(seeded):
-    """حتى لو تجاوز القفل المنطقي، العمود `vector(1024)` يرفض (دفاع في العمق)."""
-    import psycopg
+def test_dimension_mismatch_rejected_before_db(seeded):
+    """WP-1 (rc2-A): متجه 768 داخل مجموعة 1024 يُرفض منطقياً قبل القاعدة.
+
+    (قبل rc2-A كان العمود `vector(1024)` يرفضه في القاعدة؛ الآن صار الرفض
+    مبكراً وصريحاً برمز EMBEDDING_MODEL_MISMATCH — نفس الضمان، طبقة أعلى.)
+    """
+    from rag.pg_store import EmbeddingModelMismatch
     from rag.ports import Chunk
-    with pytest.raises(Exception) as exc:
+    with pytest.raises(EmbeddingModelMismatch) as exc:
         seeded["store"].upsert([
             Chunk(ordinal=9, content="ج", page=1, section_path=None,
                   acl_tags=("finance:2026",), embedding_model_id="embeddinggemma-300m",
                   embedding=_unit(0)[:768])],
-            tenant_id=seeded["tenant"], document_id=seeded["fin_doc"])
-    assert "dimension" in str(exc.value).lower() or isinstance(exc.value, Exception)
+            tenant_id=seeded["tenant"], document_id=seeded["fin_doc"],
+            collection=seeded["spec_fin"])
+    assert exc.value.code == "EMBEDDING_MODEL_MISMATCH"
 
 
 # --------------------------------------------------------------------------

@@ -80,33 +80,38 @@ def chunk_document(
     for page in doc.pages:
         if not page.text.strip():
             continue
+        page_section = getattr(page, "section_path", None)
         for section_title, block in _split_structural(page.text):
+            if page_section and section_title and page_section not in section_title:
+                effective_section = f"{page_section} > {section_title}"[:160]
+            else:
+                effective_section = section_title or page_section
             current = ""
             for piece in _split_sentences_preserving_tables(block):
                 if len(current) + len(piece) + 1 <= cfg.max_chars:
                     current = f"{current}\n{piece}".strip()
                     continue
                 if current:
-                    chunks.append(_mk(ordinal, current, page.page, section_title, acl_tags, embedding_model_id))
+                    chunks.append(_mk(ordinal, current, page.page, effective_section, acl_tags, embedding_model_id))
                     ordinal += 1
                     tail = current[-cfg.overlap_chars:] if cfg.overlap_chars else ""
                     current = f"{tail}\n{piece}".strip()
                 else:
                     # جملة واحدة أطول من الحد: قطع قسري على حدود المسافات
                     for forced in _hard_split(piece, cfg.max_chars):
-                        chunks.append(_mk(ordinal, forced, page.page, section_title, acl_tags, embedding_model_id))
+                        chunks.append(_mk(ordinal, forced, page.page, effective_section, acl_tags, embedding_model_id))
                         ordinal += 1
                     current = ""
             if len(current) >= cfg.min_chars or (current and not chunks):
-                chunks.append(_mk(ordinal, current, page.page, section_title, acl_tags, embedding_model_id))
+                chunks.append(_mk(ordinal, current, page.page, effective_section, acl_tags, embedding_model_id))
                 ordinal += 1
             elif current:
                 # ذيل قصير: يُلحق بالقطعة السابقة لنفس القسم إن وُجدت
-                if chunks and chunks[-1].section_path == section_title:
+                if chunks and chunks[-1].section_path == effective_section and chunks[-1].page == page.page:
                     merged = chunks[-1].content + "\n" + current
-                    chunks[-1] = _mk(chunks[-1].ordinal, merged, chunks[-1].page, section_title, acl_tags, embedding_model_id)
+                    chunks[-1] = _mk(chunks[-1].ordinal, merged, chunks[-1].page, effective_section, acl_tags, embedding_model_id)
                 else:
-                    chunks.append(_mk(ordinal, current, page.page, section_title, acl_tags, embedding_model_id))
+                    chunks.append(_mk(ordinal, current, page.page, effective_section, acl_tags, embedding_model_id))
                     ordinal += 1
     return chunks
 

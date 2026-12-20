@@ -3,7 +3,7 @@ backend/db/connection.py  ·  Agent 02/03 (WP-1)
 ==============================================
 طبقة الاتصال بـ PostgreSQL — نفس الواجهة للاختبار والإنتاج.
 
-• DSN من متغير البيئة `DATABASE_DSN` (لا أسرار في الكود).
+• DSN صريح من `DATABASE_DSN` أو `DB_DSN`؛ لا يوجد DSN محلي افتراضي.
 • في الإنتاج: psycopg_pool (min 2 / max 20) مع مهلة.
 • في الاختبار: اتصال واحد لكل اختبار + معاملة تُلغى عند الفشل.
 • كل مستودع يستقبل `ConnFactory` ⇒ لا imports صريحة للشبكة داخل الوحدات.
@@ -12,7 +12,8 @@ from __future__ import annotations
 
 import contextlib
 import os
-from typing import Any, Callable, ContextManager, Iterable, Protocol
+from contextlib import AbstractContextManager
+from typing import Any, Callable, Protocol
 
 try:  # psycopg3
     import psycopg
@@ -20,15 +21,18 @@ try:  # psycopg3
 except ImportError as exc:  # pragma: no cover
     raise SystemExit("psycopg3 is required: pip install 'psycopg[binary,pool]'") from exc
 
-DEFAULT_DSN = "postgresql://postgres@127.0.0.1:55432/sovereign"
+
+def _resolve_dsn(dsn: str | None) -> str:
+    value = dsn or os.getenv("DATABASE_DSN") or os.getenv("DB_DSN")
+    if not value:
+        raise RuntimeError("DATABASE_DSN or DB_DSN is required; refusing an implicit database")
+    return value
 
 
 class ConnectionFactory(Protocol):
-    @contextlib.contextmanager
-    def connection(self) -> Iterable[Any]: ...
+    def connection(self) -> AbstractContextManager[Any]: ...
 
-    @contextlib.contextmanager
-    def transaction(self) -> Iterable[Any]: ...
+    def transaction(self) -> AbstractContextManager[Any]: ...
 
 
 class PoolFactory:
@@ -37,7 +41,7 @@ class PoolFactory:
     def __init__(self, dsn: str | None = None, *, min_size: int = 2, max_size: int = 20) -> None:
         from psycopg_pool import ConnectionPool
 
-        self.dsn = dsn or os.getenv("DATABASE_DSN", DEFAULT_DSN)
+        self.dsn = _resolve_dsn(dsn)
         self._pool = ConnectionPool(conninfo=self.dsn, min_size=min_size, max_size=max_size,
                                     kwargs={"row_factory": dict_row}, open=True)
 
@@ -60,7 +64,7 @@ class DirectFactory:
     """تطوير/اختبار: اتصال لكل استخدام (بلا pool) — أخف على الذاكرة."""
 
     def __init__(self, dsn: str | None = None) -> None:
-        self.dsn = dsn or os.getenv("DATABASE_DSN", DEFAULT_DSN)
+        self.dsn = _resolve_dsn(dsn)
 
     @contextlib.contextmanager
     def connection(self):

@@ -37,20 +37,22 @@ class SovereignEmbedder:
             self._ensure_dim("dimension probe")
         return int(self._dim)  # type: ignore[arg-type]
 
-    def _ensure_dim(self, text: str) -> None:
-        vec = self._embed_raw(text)
+    def _ensure_dim(self, text: str, tenant_id: str | None = None) -> None:
+        vec = self._embed_raw(text, tenant_id=tenant_id)
         self._dim = len(vec)
 
-    def _embed_raw(self, text: str) -> list[float]:
+    def _embed_raw(self, text: str, *, tenant_id: str | None = None) -> list[float]:
         payload_text = redact_for_llm(text)
-        key = hashlib.sha256(f"{self.model_id}:{payload_text}".encode()).hexdigest()
+        request_tenant = tenant_id or self.tenant_id
+        key = hashlib.sha256(
+            f"{request_tenant or ''}:{self.model_id}:{payload_text}".encode()).hexdigest()
         if key in self._cache:
             self._cache.move_to_end(key)
             return self._cache[key]
 
         self.calls += 1
         out = self.gateway.embed(model=self.model_id, inputs=[payload_text],
-                                 tenant_id=self.tenant_id) if hasattr(self.gateway, "embed") \
+                                 tenant_id=request_tenant) if hasattr(self.gateway, "embed") \
             else self._embed_via_complete(payload_text)
         vec = out[0]
         if self._dim is not None and len(vec) != self._dim:
@@ -74,8 +76,8 @@ class SovereignEmbedder:
         )
 
     # -------------------------- واجهة Embedder --------------------------
-    def embed_documents(self, texts: Sequence[str]) -> list[list[float]]:
-        return [self._embed_raw(t) for t in texts]
+    def embed_documents(self, texts: Sequence[str], *, tenant_id: str | None = None) -> list[list[float]]:
+        return [self._embed_raw(text, tenant_id=tenant_id) for text in texts]
 
-    def embed_query(self, text: str) -> list[float]:
-        return self._embed_raw(text)
+    def embed_query(self, text: str, *, tenant_id: str | None = None) -> list[float]:
+        return self._embed_raw(text, tenant_id=tenant_id)

@@ -1,0 +1,82 @@
+{
+  "agent_id": "Agent-01-WP",
+  "phase": "P1",
+  "package": "WP-3",
+  "branch": "feat/v1.1-hardening",
+  "deliverables": [
+    "docker-compose.yml: internal-only production default, TCP-based Postgres readiness, startup health windows for fresh Keycloak/Langfuse databases, health-gated Edge startup, seven-service enterprise-full CPU profile, and gpu-local isolation",
+    ".gitattributes and scripts/keycloak_entrypoint.sh: LF line endings so the mounted production entrypoint executes correctly on Linux",
+    "docker-compose.egress.yml and docs/EGRESS_ALLOWLIST.md: opt-in API-only external network and documented TCP/443 host allowlist/firewall boundary",
+    "infra/postgres/00_enterprise_databases.sql and scripts/ensure_enterprise_databases.sh: repeatable keycloak/langfuse database initialization for fresh and existing volumes",
+    "security/zero_egress.py and backend/tests/security/test_zero_egress.py: air_gapped deny and restricted/egypt_sovereign allowlist-only probe checks",
+    "backend/tests/e2e/test_deployment_artifacts.py and backend/tests/security/test_boot_and_secrets.py: profile/image/database assertions and accepted egress modes",
+    "scripts/local_quickstart.sh and backend/requirements.txt: locally generated Langfuse project/server keys and Langfuse v2-compatible SDK",
+    "scripts/offline_bundle.sh and runbooks: gpu-local naming, optional LDAP/AD federation, and Local GPU OCR/Reranker placement",
+    "docs/V1.1_HARDENING_TRACKER.md: AC-P1-09 through AC-P1-12 evidence, operational healthy proof, P1 12/12 and overall 18/53 closure",
+    "handoffs/agent-01/wp-2-handoff.json is included in commit fb130d7; this updated WP-3 handoff is included in the P1 closure commit"
+  ],
+  "contracts_touched": [],
+  "tests_passed": true,
+  "test_summary": {
+    "offline_pytest": "324 passed, 2 deselected, 0 failed; WeasyPrint DLL runtime enabled; pre-existing JWT InsecureKeyLengthWarning only",
+    "targeted_wp3": "17 passed",
+    "compose_profiles": "python scripts/validate_compose.py: sovereign-lite 4/4, enterprise-full 7/7, gpu-local 5/5",
+    "compose_config": "docker compose config --quiet: sovereign-lite, enterprise-full, gpu-local, and restricted-egress override all PASS",
+    "postgres_init": "00_enterprise_databases.sql applied twice to an isolated --network none PostgreSQL container; resulting databases: keycloak, langfuse"
+  },
+  "image_manifests": {
+    "langfuse_linux_amd64": "langfuse/langfuse:2@sha256:e7aafd3ccf721821b40f8b2251220b4bb8af5e4877b5c5a8846af5b3318aaf1d",
+    "vllm_linux_amd64": "vllm/vllm-openai:v0.16.0@sha256:d940d90815c6b282337bdffb2cd2a6b32de9efa15456ae72e2633271147e4baa",
+    "keycloak_linux_amd64": "keycloak/keycloak:26.0@sha256:ecd43971114b0c764f8a3288dddab73f98cb473daccc4feaffe4dc14adeaf866"
+  },
+  "operational_gate": {
+    "enterprise_full_clean_start": "VERIFIED",
+    "api_image": {
+      "command": "docker build --network=none --pull=false -t sovereign-ai-api:p1-verify -f <temporary Dockerfile> <temporary backend-only context>",
+      "dockerfile": "FROM sovereign-ai-api:latest\\nCOPY --chown=sovereign:sovereign backend/ /app/",
+      "result": "exit 0; copied current backend/ only; temporary Dockerfile and context deleted",
+      "frontend": "git diff 33ba4ae..HEAD -- frontend/ was empty; used local sovereign-ai-frontend:latest"
+    },
+    "compose_start": "docker compose -p wosol-p1-verify --env-file <temporary test env> -f docker-compose.yml -f <temporary override> --profile enterprise-full up -d --no-build --pull=never -> exit 0; health was polled until all seven services were healthy",
+    "compose_ps_command": "docker compose -p wosol-p1-verify --env-file <temporary test env> -f docker-compose.yml -f <temporary override> --profile enterprise-full ps",
+    "compose_ps_output": "NAME                         IMAGE                                                                                            COMMAND                  SERVICE    CREATED         STATUS                    PORTS\nwosol-p1-verify-api-1        sovereign-ai-api:p1-verify                                                                       \"python -m uvicorn aâ€¦\"   api        5 minutes ago   Up 4 minutes (healthy)    8420/tcp\nwosol-p1-verify-frontend-1   sovereign-ai-frontend:latest                                                                     \"/docker-entrypoint.â€¦\"   frontend   5 minutes ago   Up 3 minutes (healthy)    80/tcp\nwosol-p1-verify-keycloak-1   keycloak/keycloak:26.0@sha256:ecd43971114b0c764f8a3288dddab73f98cb473daccc4feaffe4dc14adeaf866   \"/bin/sh /opt/keycloâ€¦\"   keycloak   5 minutes ago   Up 3 minutes (healthy)    8080/tcp, 8443/tcp, 9000/tcp\nwosol-p1-verify-langfuse-1   langfuse/langfuse:2@sha256:e7aafd3ccf721821b40f8b2251220b4bb8af5e4877b5c5a8846af5b3318aaf1d      \"dumb-init -- ./web/â€¦\"   langfuse   5 minutes ago   Up 3 minutes (healthy)    3000/tcp\nwosol-p1-verify-nginx-1      nginx:1.27-alpine                                                                                \"/docker-entrypoint.â€¦\"   nginx      5 minutes ago   Up 25 seconds (healthy)   127.0.0.1:51630->443/tcp\nwosol-p1-verify-postgres-1   pgvector/pgvector:pg16                                                                           \"docker-entrypoint.sâ€¦\"   postgres   5 minutes ago   Up 5 minutes (healthy)    5432/tcp\nwosol-p1-verify-redis-1      redis:7-alpine                                                                                   \"docker-entrypoint.sâ€¦\"   redis      5 minutes ago   Up 5 minutes (healthy)    6379/tcp",
+    "service_health": {
+      "postgres": "running|healthy",
+      "redis": "running|healthy",
+      "keycloak": "running|healthy",
+      "langfuse": "running|healthy",
+      "api": "running|healthy",
+      "frontend": "running|healthy",
+      "nginx": "running|healthy"
+    },
+    "nginx_probe": {
+      "https://127.0.0.1:51630/": "HTTP 200",
+      "https://127.0.0.1:51630/healthz": "HTTP 200",
+      "nginx error-level log lines": 0
+    },
+    "test_only_network_note": "Docker Desktop on this Windows host did not forward a published port when Nginx was attached only to the internal network. A temporary project-local p1-host-access bridge was attached to the test Nginx only to verify host ingress; the other services remained on internal. No external request was made. This temporary network was removed and does not alter the committed air_gapped Compose topology or serve as an outbound-egress test.",
+    "cleanup": "docker compose ... down -v --remove-orphans -> exit 0; docker image rm sovereign-ai-api:p1-verify -> exit 0; temporary env, override, tenant SQL, Dockerfile, and build context deleted",
+    "original_sovereign_containers_after_cleanup": [
+      "1c8ddc402595 sovereign-ai-api-1 Up 36 hours (healthy)",
+      "5c1636f75996 sovereign-ai-frontend-1 Up 36 hours (healthy)",
+      "49aa84641d0d sovereign-ai-postgres-1 Up 42 hours (healthy)",
+      "9b713b837fd0 sovereign-ai-redis-1 Up 43 hours (healthy)"
+    ]
+  },
+  "security_checks": {
+    "no_contracts_modified": true,
+    "infra_env_not_read_or_printed": true,
+    "no_sovereigneg_requests": true,
+    "no_apt_get_pip_install_or_docker_pull": true,
+    "vllm_image_not_downloaded": true,
+    "existing_sovereign_containers_or_volumes_not_modified": true,
+    "temporary_enterprise_project_and_volume_removed": true,
+    "temporary_test_env_override_sql_dockerfile_and_image_removed": true,
+    "no_external_request_during_test": true
+  },
+  "known_limitations": [
+    "The temporary host-access network was used only for the Nginx host-ingress probe on Docker Desktop; outbound egress was not tested by that temporary topology. The committed base topology remains internal-only in air_gapped mode, and restricted FQDN enforcement still requires the documented firewall-managed external network.",
+    "LDAP/AD federation remains an optional operator-configured Keycloak procedure documented in docs/LOCAL_RUNBOOK.md."
+  ],
+  "ready_for_review": true
+}

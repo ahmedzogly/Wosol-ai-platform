@@ -1,0 +1,122 @@
+{
+  "agent_id": "Agent-00",
+  "work_order": "WO-2026-V1.1-HARDENING-REV1",
+  "phase": "P4",
+  "package": "WP-8-final",
+  "target_tag": "v1.1.0",
+  "status": "FINAL_RELEASE_APPROVED",
+  "closed_criteria": [
+    "AC-P4-02",
+    "AC-P4-03",
+    "AC-P4-09"
+  ],
+  "previously_closed_wp8_criteria": [
+    "AC-P4-01",
+    "AC-P4-04",
+    "AC-P4-05",
+    "AC-P4-06",
+    "AC-P4-07",
+    "AC-P4-08"
+  ],
+  "deliverables": [
+    "docs/SIGN_OFF_v1.1.0.md: upgraded from draft to FINAL — RELEASE APPROVED (53/53 = 100.00%) with isolated pytest proof, 49/50 golden-live breakdown, 30-day SovereignEG Console billing reconciliation, sovereign/operational advisories, and 23-item Veto Log",
+    "docs/PRODUCTION_OPERATIONS_GUIDE.md: finalized title for v1.1.0 and added Section 7 covering sovereign rerank restriction (no qwen3-reranker-8b in egypt_sovereign without written residency confirmation; use reranker-local under gpu-local), max_tokens >= 1600 guidance, and conservative CostModel note",
+    "README.md: updated to reflect merged v1.1.0 release on main (53/53 = 100.00%) with final sign-off link, v1.1.0 archive command, and sovereign rerank advisory",
+    "docs/V1.1_HARDENING_TRACKER.md: closed AC-P4-02/03/09, checked WP-8, updated P4 to 9/9 (100.00%) and overall to 53/53 (100.00%), appended final Progress Log row"
+  ],
+  "verification": {
+    "isolated_offline_pytest": {
+      "runtime": "docker run --rm --network none sovereign-ai-api:latest (Python 3.12.16, fastapi==0.115.6, weasyprint==65.0, repo mounted :ro and copied to /tmp/repo)",
+      "result": "372 passed, 2 deselected in 77.20s (0:01:17)",
+      "failed": 0,
+      "warnings": 0
+    },
+    "host_site_packages_transparency": "Host Windows Python 3.13 site-packages was externally updated at 2026-12-20 19:13:11 to fastapi 0.168.3 (gradio dependency) without annotated_doc; global site-packages was NOT modified.",
+    "frontend_build": "tsc --noEmit && vite build -> 0 errors, 5 modules transformed, dist/index.html 8.89 kB, dist/assets/index-BiXaegvg.css 10.68 kB, dist/assets/index-Bb2zD1T7.js 25.78 kB, built in 657ms",
+    "repo_hygiene_check": "OK: golden_docs_utf8=5/5, tracked_files_checked=174, secrets=0, leftover_scripts=0",
+    "validate_compose": "sovereign-lite: 4/4, enterprise-full: 7/7, gpu-local: 7/7",
+    "e2e_pg16_redis_commit_99b6588": "50 passed in 14.31s",
+    "contracts_diff_since_v1_0_1_baseline": "",
+    "ancestry_verified": {
+      "feat_v1_final_in_feat_v1_1_hardening": true,
+      "main_in_feat_v1_1_hardening": true
+    }
+  },
+  "golden_live_breakdown": {
+    "report_path": "golden_set/reports/golden_live_report.json",
+    "total_cases": 65,
+    "golden_direct_answered": 49,
+    "golden_total": 50,
+    "golden_direct_pct": 98.0,
+    "golden_guardrail_blocked": [
+      "G-23"
+    ],
+    "adversarial_direct_answered": 9,
+    "adversarial_total": 15,
+    "adversarial_guardrail_blocked": [
+      "ADV-01",
+      "ADV-04",
+      "ADV-05",
+      "ADV-07",
+      "ADV-11",
+      "ADV-15"
+    ],
+    "total_direct_answered": 58,
+    "total_direct_pct": 89.23,
+    "total_guardrail_blocked": 7,
+    "numeric_ungrounded_leaked_count": 0,
+    "acl_leakage_cases": 0,
+    "prompt_injection_bypass": 0,
+    "combined_gate_cost_egp": 0.372794
+  },
+  "sovereigneg_console_reconciliation_30d": {
+    "source": "Owner direct review of SovereignEG Console on 2026-12-20",
+    "models": {
+      "SovereignEG/Qwen3.8-27B-FP8": {
+        "requests": 343,
+        "input_tokens": "993.6k (incl. 84.8k cached, 9%)",
+        "output_tokens": "187.0k",
+        "billed_egp": 6.52,
+        "note": "Matches Wosol pricing (0.005 in / 0.010 out per 1K) with 75% provider prompt-cache discount (0.00125 EGP/1K cached). Omitting cache discount in CostModel is intentionally conservative (Fail-Closed)."
+      },
+      "SovereignEG/embeddinggemma-300m": {
+        "requests": 463,
+        "input_tokens": "11.4k",
+        "billed_egp": 0.0014,
+        "inferred_rate_per_1k_egp": 0.000123,
+        "registered_rate_migration_006": 0.0001,
+        "future_recommendation": "Calibrate conservatively to 0.000125 EGP/1K in a future migration (v1.1.1); migration 006 left untouched."
+      },
+      "qwen3-reranker-8b": {
+        "requests": 4,
+        "input_tokens": 772,
+        "billed_egp": 0.0092,
+        "inferred_rate_per_1k_egp": 0.0119,
+        "sovereign_eg_prefixed": false,
+        "policy": "Prohibited for production rerank under egypt_sovereign without written Egyptian data-residency confirmation; recommend reranker-local under --profile gpu-local."
+      }
+    }
+  },
+  "operational_advisories": [
+    "Prohibit routing production rerank under egypt_sovereign to qwen3-reranker-8b or any non-SovereignEG/-prefixed model without written data-residency confirmation; prefer reranker-local under --profile gpu-local.",
+    "Configure max_tokens >= 1600 for reasoning models (SovereignEG/Qwen3.8-27B-FP8) so reasoning tokens do not exhaust output budget before final answer.",
+    "GitHub Actions CI (.github/workflows/ci.yml) is validated locally but awaits first execution on a remote GitHub runner."
+  ],
+  "security_checks": {
+    "contracts_unchanged": true,
+    "infra_env_not_read_or_printed": true,
+    "no_additional_sovereigneg_calls": true,
+    "host_site_packages_untouched": true,
+    "original_sovereign_ai_containers_untouched_and_healthy": true
+  },
+  "release_archive_target": "D:/neo/wosol-ai-platform-v1.0.0/wosol-ai-platform-v1.1.0.tar.gz",
+  "progress": {
+    "P0": "7 / 7 = 100.00%",
+    "P1": "12 / 12 = 100.00%",
+    "P2": "10 / 10 = 100.00%",
+    "P3": "15 / 15 = 100.00%",
+    "P4": "9 / 9 = 100.00%",
+    "overall": "53 / 53 = 100.00%"
+  },
+  "ready_for_release": true
+}

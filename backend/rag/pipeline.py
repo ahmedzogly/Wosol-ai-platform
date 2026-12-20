@@ -10,6 +10,7 @@ backend/rag/pipeline.py  ·  Agent 03
 from __future__ import annotations
 
 import hashlib
+import uuid
 from dataclasses import dataclass, field
 from typing import Sequence
 
@@ -41,6 +42,8 @@ class DocumentRecord:
     pages: int = 0
     chunks: int = 0
     ocr_used: bool = False
+    ocr_confidence: float | None = None
+    ocr_engine: str | None = None
     pii_redacted: bool = False
     warnings: list[str] = field(default_factory=list)
     error: str | None = None
@@ -71,11 +74,12 @@ class ArabicRagPipeline:
         *,
         filename: str,
         tenant_id: str,
-        document_id: str,
+        document_id: str | None = None,
         mime_type: str = "",
         acl_tags: Sequence[str] | None = None,
         min_chars_per_page_ratio: float = 0.0,
     ) -> DocumentRecord:
+        document_id = document_id or str(uuid.uuid4())
         mime = detect_mime(filename, mime_type)
         sha = hashlib.sha256(data).hexdigest()
         rec = DocumentRecord(id=document_id, filename=filename, mime_type=mime, sha256=sha)
@@ -88,7 +92,10 @@ class ArabicRagPipeline:
         rec.status = "processing"
         parser = pick_parser(filename, mime, ocr=self.ocr)
         try:
-            parsed = parser.parse(data, filename, mime)
+            try:
+                parsed = parser.parse(data, filename, mime, tenant_id=tenant_id)
+            except TypeError:
+                parsed = parser.parse(data, filename, mime)
         except (ParserUnavailable, Exception) as exc:  # noqa: BLE001
             rec.status = "failed"
             rec.error = str(exc)
@@ -96,6 +103,8 @@ class ArabicRagPipeline:
 
         rec.pages = len(parsed.pages)
         rec.ocr_used = parsed.ocr_used
+        rec.ocr_confidence = getattr(parsed, "ocr_confidence", None)
+        rec.ocr_engine = getattr(parsed, "ocr_engine", None)
         rec.warnings = list(parsed.warnings or [])
 
         # فحص الجودة: مستند بلا نص كافٍ لا يُفهرس (quarantined) بدل إنتاج إجابات تخمينية
@@ -164,9 +173,10 @@ class ArabicRagPipeline:
         do_rerank = self.reranker is not None if use_rerank is None else use_rerank
         if do_rerank and self.reranker and hits:
             scores = self.reranker.rerank(query, [h.snippet for h in hits])
-            for h, s in zip(hits, scores):
-                h.rerank_score = s
-            hits.sort(key=lambda h: h.rerank_score or 0.0, reverse=True)
+            if scores is not None:
+                for h, s in zip(hits, scores):
+                    h.rerank_score = s
+                hits.sort(key=lambda h: h.rerank_score or 0.0, reverse=True)
 
         return hits[:top_k]
 

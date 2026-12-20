@@ -53,10 +53,11 @@ def _gateway(transport=None, *, dim=1024, audits=None):
     audits = audits if audits is not None else []
     gw = SovereignModelGateway(
         KEK, transport=transport or MockTransport(dim=dim),
-        audit_sink=lambda rec: audits.append(rec), cost_model=CostModel())
+        audit_sink=lambda rec: audits.append(rec), cost_model=CostModel(),
+        egress_mode="global_cloud")
     eg = gw.register_provider(
         slug="sovereigneg", display_name="SovereignEG",
-        base_url="https://backend.sovereigneg.com/v1", api_key="sk-sovereigneg-xyz-123456",
+        base_url="https://93.184.216.34/v1", api_key="sk-sovereigneg-xyz-123456",
         tier=Tier.EGYPT_SOVEREIGN, tenant_id=TENANT, auto_discover=False,
         extra_body={"reasoning_effort": {"chat_reasoning": "medium", "chat_fast": "low",
                                          "default": "low"}})
@@ -66,15 +67,18 @@ def _gateway(transport=None, *, dim=1024, audits=None):
 
     cloud = gw.register_provider(
         slug="global-cloud", display_name="Global Cloud",
-        base_url="https://api.openai.com/v1", api_key="sk-global-abcdef-999999",
+        base_url="https://93.184.216.34/v1", api_key="sk-global-abcdef-999999",
         tier=Tier.GLOBAL_CLOUD, tenant_id=TENANT, auto_discover=False)
     cloud.models.append(ProviderModel("gpt-x"))
     cloud.status = "active"
 
     gw.set_routes([
-        Route("chat_reasoning", 0, eg.id, "Qwen3.8-27B-FP8", Tier.EGYPT_SOVEREIGN),
-        Route("chat_fast", 0, eg.id, "Qwen3.8-27B-FP8", Tier.EGYPT_SOVEREIGN),
-        Route("embedding", 0, eg.id, "embeddinggemma-300m", Tier.EGYPT_SOVEREIGN),
+        Route("chat_reasoning", 0, eg.id, "Qwen3.8-27B-FP8", Tier.EGYPT_SOVEREIGN,
+              cost_in_per_1k=0.005, cost_out_per_1k=0.010),
+        Route("chat_fast", 0, eg.id, "Qwen3.8-27B-FP8", Tier.EGYPT_SOVEREIGN,
+              cost_in_per_1k=0.005, cost_out_per_1k=0.010),
+        Route("embedding", 0, eg.id, "embeddinggemma-300m", Tier.EGYPT_SOVEREIGN,
+              cost_in_per_1k=0.0001, cost_out_per_1k=0.0),
     ])
     return gw, eg, cloud
 
@@ -103,6 +107,49 @@ def test_routes_match_work_order():
     assert all(r.provider_id == eg.id for r in gw.routes)
 
 
+def test_runtime_routes_use_discovered_ids_and_avoid_cloud_models_automatically():
+    gw, eg, cloud = _gateway()
+    eg.models = [
+        ProviderModel("SovereignEG/Qwen3.8-27B-FP8"),
+        ProviderModel("SovereignEG/embeddinggemma-300m", dim=768),
+        ProviderModel("bge-m3-multi-8k"),
+        ProviderModel("multilingual-e5-large"),
+        ProviderModel("gpt-6.3-astra"),
+        ProviderModel("claude-sonnet-5.5"),
+        ProviderModel("gemini-4-neon"),
+        ProviderModel("deepseek-v4.1-flash"),
+    ]
+    cloud.status = "disabled"
+    gw.routes = [
+        Route("chat_fast", 0, eg.id, "Qwen3.8-27B-FP8", Tier.EGYPT_SOVEREIGN,
+              cost_in_per_1k=0.05, cost_out_per_1k=0.15, tenant_id=TENANT),
+        Route("chat_reasoning", 0, cloud.id, "gpt-x", Tier.GLOBAL_CLOUD,
+              tenant_id=TENANT),
+        Route("embedding", 0, eg.id, "embeddinggemma-300m", Tier.EGYPT_SOVEREIGN,
+              cost_in_per_1k=0.0001, tenant_id=TENANT),
+    ]
+
+    gw._reconcile_runtime_routes()
+
+    routes = {(route.task_profile, route.provider_id): route for route in gw.routes}
+    assert routes[("chat_fast", eg.id)].model_name == "SovereignEG/Qwen3.8-27B-FP8"
+    assert routes[("embedding", eg.id)].model_name == "SovereignEG/embeddinggemma-300m"
+    reasoning = next(route for route in gw.routes if route.task_profile == "chat_reasoning"
+                     and route.provider_id == eg.id)
+    assert reasoning.model_name == "SovereignEG/Qwen3.8-27B-FP8"
+    assert reasoning.automatic is True
+    assert reasoning.cost_in_per_1k == 0.05 and reasoning.cost_out_per_1k == 0.15
+    assert gw._automatic_model_rank(eg, "chat_reasoning", "gpt-6.3-astra") is None
+    assert gw._automatic_model_rank(eg, "chat_reasoning", "claude-sonnet-5.5") is None
+    assert gw._automatic_model_rank(eg, "chat_reasoning", "gemini-4-neon") is None
+    qwen_rank = gw._automatic_model_rank(eg, "chat_reasoning", "SovereignEG/Qwen3.8-27B-FP8")
+    deepseek_rank = gw._automatic_model_rank(eg, "chat_reasoning", "deepseek-v4.1-flash")
+    embeddinggemma_rank = gw._automatic_model_rank(eg, "embedding", "SovereignEG/embeddinggemma-300m")
+    bge_rank = gw._automatic_model_rank(eg, "embedding", "bge-m3-multi-8k")
+    assert qwen_rank is not None and deepseek_rank is not None and qwen_rank < deepseek_rank
+    assert embeddinggemma_rank is not None and bge_rank is not None and embeddinggemma_rank < bge_rank
+
+
 def test_reasoning_effort_extra_body_passed_to_provider():
     transport = MockTransport()
     gw, _, _ = _gateway(transport)
@@ -122,7 +169,9 @@ def test_egp_cost_written_to_audit_log():
     gw.complete_text(task_profile="chat_reasoning",
                      messages=[{"role": "user", "content": "س"}],
                      requested_tier=Tier.EGYPT_SOVEREIGN, tenant_id=TENANT)
-    rec = [a for a in audits if a.get("action") == "chat.completion"][-1]
+    completions = [a for a in audits if a.get("action") == "chat.completion"]
+    assert len(completions) == 1
+    rec = completions[0]
     # 1000 توكن داخلاً × 5.00/1M + 2000 توكن خارجاً × 10.00/1M = 0.025 ج.م
     assert rec["cost_egp"] == pytest.approx(0.025, rel=1e-6)
     assert rec["usage"]["prompt_tokens"] == 1000 and rec["usage"]["completion_tokens"] == 2000

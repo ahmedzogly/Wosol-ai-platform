@@ -1,0 +1,94 @@
+{
+  "agent_id": "Agent-00",
+  "phase": "P4",
+  "package": "WP-8-prep",
+  "branch": "feat/v1.1-hardening",
+  "status": "PRE_MERGE_READY",
+  "closed_criteria": [
+    "AC-P4-01",
+    "AC-P4-04",
+    "AC-P4-05",
+    "AC-P4-06",
+    "AC-P4-07",
+    "AC-P4-08"
+  ],
+  "in_progress_criteria": [
+    "AC-P4-09"
+  ],
+  "deferred_final_criteria": [
+    "AC-P4-02",
+    "AC-P4-03"
+  ],
+  "pending_external_criteria": [
+    "AC-P0-03",
+    "AC-P3-05",
+    "AC-P3-06"
+  ],
+  "deliverables": [
+    ".github/workflows/ci.yml: mandatory 5-job GitHub Actions workflow (hygiene-and-contracts, offline-tests, integration-pg16-redis covering WP-4/5/6/7, frontend-build, docker-images) on PR/push to main and feat/*",
+    "docker-compose.yml, scripts/validate_compose.py, backend/tests/e2e/test_deployment_artifacts.py: dedicated non-internal bridge network 'edge' attached strictly to nginx so port 443 publishes in one command while postgres/redis/keycloak/langfuse/api/frontend/gpu remain internal-only",
+    "backend/tests/security/test_redis_client.py: 4 unit tests auditing backend/common/redis_client.py for password-only AUTH (URL-encoded), ACL username+password AUTH, WRONGPASS rejection, SELECT db, and Pub/Sub automatic resubscription with re-authentication and zero password logging after disconnect",
+    "scripts/check_repo_hygiene.py: automated guard verifying 100% NFC UTF-8 golden_set/golden_docs/ filenames & contents, zero tracked env/key/cert files, zero secrets/demo passwords in production files, and zero leftover verify_*.py/tmp_* scripts outside tests/ (confirmed verify_wp6_pg16.py does not exist on disk or in git)",
+    "docs/PRODUCTION_OPERATIONS_GUIDE.md: comprehensive Arabic production operations guide covering enterprise-full/gpu-local/restricted-egress startup, sequential idempotent migrations 001..008, pg_dump/pg_restore runbook with live isolated PG16 restore proof, step-by-step scripts/rotate_kek.py rotation, optional Redis requirepass/AUTH, 7-service troubleshooting, and egress firewall allowlist boundaries",
+    "README.md: updated truthfully for v1.1.0 pre-merge status on feat/v1.1-hardening (no false claim of merge to main or tag v1.1.0), linking new docs/scripts and edge network architecture",
+    "scripts/build_release_archive.py: deterministic clean release source archive builder & verifier using git ls-files with strict exclusion list (verified 0 forbidden entries, skipping docs/docker-compose.rc2a.bak)",
+    "docs/SIGN_OFF_v1.1.0.md: pre-merge/pre-tag draft adhering to Article 8 (Numerical Honesty), separating every literal measured output from the 3 PENDING_EXTERNAL items and 2 deferred merge/tag steps, with complete 21-item Veto Log",
+    "docs/V1.1_HARDENING_TRACKER.md: closed AC-P4-01/04/05/06/07/08, set AC-P4-09 to IN_PROGRESS, kept AC-P4-02/03 NOT_STARTED and WP-8 unchecked, updated P4 to 6/9 (66.67%) and overall to 47/53 (88.68%), appended Progress Log row"
+  ],
+  "contracts_touched": [],
+  "tests_passed": true,
+  "test_summary": {
+    "offline_pytest": "372 passed, 2 deselected, 1 warning in 30.08s (includes pg_state.py fix, 4 new test_redis_client.py tests, and updated edge network test; pre-existing JWT InsecureKeyLengthWarning only)",
+    "frontend_build": "tsc --noEmit && vite build succeeded (0 errors, 5 modules transformed, dist/assets/index-Bb2zD1T7.js 25.78 kB, index-BiXaegvg.css 10.68 kB, index.html 8.89 kB, built in 1.37s)",
+    "repo_hygiene_check": "OK: golden_docs_utf8=5/5, tracked_files_checked=165, secrets=0, leftover_scripts=0",
+    "validate_compose": "sovereign-lite 4/4, enterprise-full 7/7, gpu-local 7/7; edge attached strictly to nginx",
+    "docker_compose_config_quiet": "COMPOSE_LITE=0 COMPOSE_ENT=0 COMPOSE_GPU=0 COMPOSE_EGRESS=0",
+    "ci_yaml_validation": "CI_YAML_OK jobs= ['hygiene-and-contracts', 'offline-tests', 'integration-pg16-redis', 'frontend-build', 'docker-images']",
+    "openapi_addendum_yaml": "OPENAPI_ADDENDUM_OK 3.1.0 7"
+  },
+  "measurements": {
+    "pg_dump_restore_and_migrations_isolated_pg16": {
+      "migrations_pass_1": "MIGRATIONS_PASS_1=OK(8)",
+      "migrations_pass_2": "MIGRATIONS_PASS_2=OK(8)",
+      "raw_output": "WP8_PG_BACKUP_RESTORE=migrations_001_008_twice=OK,tables=20,dump_bytes=58576,tenants=1,model_routes=0,audit_rows=5,audit_valid=True,entries_checked=5,first_broken_seq=None",
+      "temp_container_removed": "WP8_TEMP_PG_REMOVED=OK",
+      "passed": true
+    },
+    "clean_release_archive": {
+      "build_output": "ARCHIVE_BUILT=path=C:\\Users\\ahmed\\.gemini\\antigravity\\brain\\a4ae0a37-57a0-4dae-aadf-483b6140f0bc\\scratch\\wosol-ai-platform-v1.1.0-prep.tar.gz,files=164,skipped=1,bytes=607569,sha256=650563369fb15d61318f964650a367addd0c6b2578d778ed51d5a520b960da07",
+      "skipped": [
+        "docs/docker-compose.rc2a.bak (forbidden suffix: docker-compose.rc2a.bak)"
+      ],
+      "verify_output": "ARCHIVE_VERIFIED=files=164,forbidden=0,status=OK",
+      "passed": true
+    }
+  },
+  "security_checks": {
+    "no_contracts_modified": true,
+    "live_sovereign_db_untouched": true,
+    "original_sovereign_ai_containers_healthy": true,
+    "infra_env_not_read_or_printed": true,
+    "no_sovereigneg_requests": true,
+    "no_merge_to_main": true,
+    "no_v1_1_0_tag_created": true,
+    "temp_pg16_container_removed": true,
+    "verify_wp6_pg16_absent": true
+  },
+  "known_limitations": [
+    "GitHub Actions workflow .github/workflows/ci.yml is validated locally for YAML syntax and runnable local checks, but has not yet executed on a remote GitHub runner.",
+    "Legacy non-offline tests backend/tests/e2e/test_api_flows.py and backend/tests/e2e/test_v1_endpoints.py still assume demo 'auditor' carries tenant_admin privileges and should be updated before adding them to live CI.",
+    "AC-P0-03, AC-P3-05, and AC-P3-06 remain PENDING_EXTERNAL awaiting explicit owner authorization and live SovereignEG API key.",
+    "AC-P4-02 (merge to main), AC-P4-03 (tag v1.1.0), and final sign-off update of AC-P4-09 are intentionally deferred until owner review."
+  ],
+  "original_sovereign_containers_after_cleanup": [
+    "sovereign-ai-api-1 | Up 41 hours (healthy)",
+    "sovereign-ai-frontend-1 | Up 41 hours (healthy)",
+    "sovereign-ai-postgres-1 | Up 47 hours (healthy)",
+    "sovereign-ai-redis-1 | Up 2 days (healthy)"
+  ],
+  "progress": {
+    "P4": "6 / 9 = 66.67%",
+    "overall": "47 / 53 = 88.68%"
+  },
+  "ready_for_review": true
+}

@@ -4,9 +4,10 @@
 """
 from __future__ import annotations
 
-import asyncio
+import json
 import sys
 import uuid
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -74,57 +75,54 @@ def test_verify_detects_manual_tampering_even_from_superuser(factory):
 
 
 # ---------------------------------------------------------------------------
-# AC-1 · إجهاد التزامن: 50 عملية متوازية × 3 مستأجرين
+# AC-P2-05 · 200 كتابة من أربع عمليات، مع عدة اتصالات متزامنة لكل عملية
 # ---------------------------------------------------------------------------
-CONCURRENT_WRITES_PER_TENANT = 50
-TENANTS = 3
+AUDIT_WRITES_PER_PROCESS = 50
+AUDIT_PROCESSES = 4
+AUDIT_THREADS_PER_PROCESS = 8
 
 
-async def _writer(factory, tenant: str, n: int, results: list, errors: list) -> None:
-    repo = AuditRepo(factory)
+def _audit_process_writer(dsn: str, tenant: str, process_id: int, count: int):
+    from db.audit_repo import AuditRepo
+    from db.connection import DirectFactory
 
-    async def one(i: int):
-        try:
-            from db.audit_repo import _is_retryable  # noqa: F401
-            outcome = await asyncio.to_thread(
-                repo.append, action=f"stress.{i}", tenant_id=tenant,
-                payload_digest=f"{tenant}:{i}", cost_egp=0.01,
-            )
-            results.append((tenant, outcome.seq))
-        except Exception as exc:  # noqa: BLE001
-            errors.append((tenant, type(exc).__name__, str(exc)[:200]))
+    repo = AuditRepo(DirectFactory(dsn))
 
-    await asyncio.gather(*(one(i) for i in range(n)))
+    def one(i: int):
+        outcome = repo.append(
+            action=f"stress.p{process_id}.{i}", tenant_id=tenant,
+            payload_digest=f"{tenant}:{process_id}:{i}", cost_egp=0.01,
+        )
+        return outcome.seq
+
+    with ThreadPoolExecutor(max_workers=AUDIT_THREADS_PER_PROCESS) as pool:
+        return list(pool.map(one, range(count)))
 
 
-def test_concurrency_stress_no_forked_chain(factory):
-    """50 عملية كتابة متوازية لكل مستأجر (3 مستأجرين = 150 كتابة) بلا تفرّع أو deadlock."""
+def test_concurrency_stress_no_forked_chain(factory, dsn):
+    """200 إلحاق متزامناً من أربع عمليات وثماني اتصالات لكل عملية بلا deadlock."""
     _clean(factory)
-    results: list[tuple[str, int]] = []
-    errors: list[tuple[str, str, str]] = []
-    tenants = [str(uuid.uuid4()) for _ in range(TENANTS)]
+    tenant = str(uuid.uuid4())
+    with ProcessPoolExecutor(max_workers=AUDIT_PROCESSES) as pool:
+        futures = [pool.submit(_audit_process_writer, dsn, tenant, worker,
+                               AUDIT_WRITES_PER_PROCESS)
+                   for worker in range(AUDIT_PROCESSES)]
+        sequences = [seq for future in futures for seq in future.result(timeout=120)]
 
-    async def run():
-        await asyncio.gather(*(
-            _writer(factory, t, CONCURRENT_WRITES_PER_TENANT, results, errors) for t in tenants
-        ))
-
-    asyncio.run(run())
-
-    assert errors == [], f"أخطاء أثناء الإجهاد: {errors[:3]}"
-    assert len(results) == TENANTS * CONCURRENT_WRITES_PER_TENANT
+    expected = AUDIT_PROCESSES * AUDIT_WRITES_PER_PROCESS
+    assert len(sequences) == expected
+    assert len(set(sequences)) == expected
 
     repo = AuditRepo(factory)
-    for t in tenants:
-        rows = repo.chain_snapshot(tenant_id=t)
-        assert len(rows) == CONCURRENT_WRITES_PER_TENANT
-        report = repo.verify(tenant_id=t)
-        assert report["valid"] is True, f"سلسلة مكسورة للمستأجر {t}: {report}"
-        assert report["entries_checked"] == CONCURRENT_WRITES_PER_TENANT
-
-    overall = repo.verify_all_tenants()
-    assert overall["valid"] is True
-    assert overall["tenants_checked"] == TENANTS
+    rows = repo.chain_snapshot(tenant_id=tenant)
+    report = repo.verify(tenant_id=tenant)
+    assert len(rows) == expected
+    assert report["valid"] is True, f"سلسلة مكسورة للمستأجر {tenant}: {report}"
+    assert report["entries_checked"] >= 200
+    assert report["first_broken_seq"] is None
+    literal_report = {key: report[key] for key in
+                      ("valid", "entries_checked", "first_broken_seq")}
+    print("AUDIT_200_VERIFY=" + json.dumps(literal_report, separators=(",", ":")))
 
 
 def test_sequential_chain_is_dense_without_gaps(factory):

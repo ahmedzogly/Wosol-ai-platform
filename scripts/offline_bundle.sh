@@ -15,12 +15,21 @@ BUNDLE_DIR="${BUNDLE_DIR:-./dist/offline-bundle}"
 IMAGES=(
   "pgvector/pgvector:pg16"
   "redis:7-alpine"
-  "quay.io/keycloak/keycloak:26.0"
+  "keycloak/keycloak:26.0@sha256:ecd43971114b0c764f8a3288dddab73f98cb473daccc4feaffe4dc14adeaf866"
+  "langfuse/langfuse:2@sha256:e7aafd3ccf721821b40f8b2251220b4bb8af5e4877b5c5a8846af5b3318aaf1d"
   "nginx:1.27-alpine"
-  "vllm/vllm-openai:latest"
+  "vllm/vllm-openai:v0.16.0@sha256:d940d90815c6b282337bdffb2cd2a6b32de9efa15456ae72e2633271147e4baa"
   "sovereign-ai/api:1.0.0"
   "sovereign-ai/frontend:1.0.0"
 )
+# Optional --profile gpu-local images (exported only when INCLUDE_GPU_EXTRAS=1):
+GPU_EXTRA_IMAGES=(
+  "${OCR_LOCAL_IMAGE:-paddlepaddle/paddleocr-server:ar-gpu-local}"
+  "${RERANKER_LOCAL_IMAGE:-ghcr.io/huggingface/text-embeddings-inference:1.6}"
+)
+if [[ "${INCLUDE_GPU_EXTRAS:-0}" == "1" ]]; then
+  IMAGES+=("${GPU_EXTRA_IMAGES[@]}")
+fi
 MODEL_DIR="${MODEL_DIR:-./models}"
 LOG_PREFIX="[offline-bundle]"
 
@@ -70,7 +79,7 @@ load_bundle() {
     info "تحميل $(basename "$f")..."
     gunzip -c "$f" | docker load
   done
-  info "✅ تم تحميل كل الصور. التالي: docker compose --profile air-gapped-gpu up -d"
+  info "✅ تم تحميل كل الصور. التالي: docker compose --env-file infra/.env --profile gpu-local up -d"
 }
 
 case "${1:-}" in

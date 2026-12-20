@@ -1,14 +1,11 @@
 # =====================================================================
-# docker-compose.yml · Agent 01 (Infra & DevSecOps)
-# ملفان شخصيان (profiles):
-#   sovereign-cloud  : مزوّد سحابي سيادي (SovereignEG) — لا GPU مطلوب
-#   air-gapped-gpu   : vLLM محلي + عزل شبكي كامل (بدون INTERNET_EGRESS)
-#
-# التشغيل:
-#   cp infra/.env.example infra/.env && docker compose --profile sovereign-cloud up -d
-#   docker compose --profile air-gapped-gpu up -d
-#
-# ⚠️ لا مفاتيح صريحة في هذا الملف. كل الأسرار من infra/.env (مُستثنى من git).
+# docker-compose.yml · WP-3
+# Profiles:
+#   sovereign-lite  : Postgres + Redis + API + frontend (CPU).
+#   enterprise-full : the seven enterprise services, CPU only.
+#   gpu-local       : sovereign-lite services + local vLLM; GPU isolated.
+# Restricted egress is opt-in via docker-compose.egress.yml and a
+# firewall-managed external network. The default internal network is closed.
 # =====================================================================
 name: sovereign-ai
 
@@ -16,119 +13,265 @@ x-healthcheck-defaults: &hc
   interval: 15s
   timeout: 5s
   retries: 5
-  start_period: 30s
+  start_period: 40s
+
+x-api-env: &api-env
+  APP_ENV: ${APP_ENV:-development}
+  DEMO_AUTH_ENABLED: ${DEMO_AUTH_ENABLED:-false}
+  DEPLOYMENT_PROFILE: ${DEPLOYMENT_PROFILE:-${COMPOSE_PROFILES:-sovereign-lite}}
+  DEFAULT_TENANT_ID: ${DEFAULT_TENANT_ID:-}
+  EGRESS_MODE: ${EGRESS_MODE:-air_gapped}
+  EGRESS_ALLOWLIST: ${EGRESS_ALLOWLIST:-api.openai.com,api.anthropic.com,api.mistral.ai,generativelanguage.googleapis.com}
+  DB_DSN: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
+  REDIS_URL: redis://redis:6379/0
+  CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:8420}
+  OIDC_ISSUER: ${OIDC_ISSUER:-}
+  OIDC_AUDIENCE: ${OIDC_AUDIENCE:-sovereign-api}
+  OIDC_JWKS_URL: ${OIDC_JWKS_URL:-}
+  # Tracing stays disabled when either API key is absent.
+  LANGFUSE_HOST: http://langfuse:3000
+  LANGFUSE_PUBLIC_KEY: ${LANGFUSE_PUBLIC_KEY:-}
+  LANGFUSE_SECRET_KEY: ${LANGFUSE_SECRET_KEY:-}
+  PROVIDER_KEY_ENC_KEY: ${PROVIDER_KEY_ENC_KEY}
+  EMBEDDING_MODEL: ${EMBEDDING_MODEL:-embeddinggemma-300m}
+  EMBEDDING_DIM: ${EMBEDDING_DIM:-768}
+  OCR_LOCAL_URL: ${OCR_LOCAL_URL:-}
+  OCR_MIN_CONFIDENCE: ${OCR_MIN_CONFIDENCE:-0.75}
+  RERANK_LOCAL_URL: ${RERANK_LOCAL_URL:-}
+  REQUIRE_EXPORT_HITL: ${REQUIRE_EXPORT_HITL:-}
+  ENABLE_LLM_PLANNER: ${ENABLE_LLM_PLANNER:-false}
 
 services:
-  # ------------------------- البيانات -------------------------
   postgres:
-    image: pgvector/pgvector:pg16@sha256:9bcf6b6f0f0b0f0b8f9b2f0f0f5b6a4b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e3f  # ⚠️ Agent 01: ثبّت الـ digest الحقيقي
-    profiles: ["sovereign-cloud", "air-gapped-gpu"]
+    image: pgvector/pgvector:pg16
+    profiles: ["sovereign-lite", "enterprise-full", "gpu-local"]
     environment:
-      POSTGRES_DB: ${POSTGRES_DB}
-      POSTGRES_USER: ${POSTGRES_USER}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB:-sovereign}
+      POSTGRES_USER: ${POSTGRES_USER:-sovereign_app}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD مطلوب في infra/.env}
     volumes:
       - pgdata:/var/lib/postgresql/data
+      - ./infra/postgres/00_enterprise_databases.sql:/docker-entrypoint-initdb.d/00_enterprise_databases.sql:ro
       - ./contracts/db_schema.sql:/docker-entrypoint-initdb.d/01_schema.sql:ro
-      - ./infra/seed.sql:/docker-entrypoint-initdb.d/02_seed.sql:ro
+      - ./infra/migrations/001_documents_external_id.sql:/docker-entrypoint-initdb.d/02_migration_001.sql:ro
+      - ./infra/migrations/002_chunks_768.sql:/docker-entrypoint-initdb.d/03_migration_002.sql:ro
+      - ./infra/migrations/003_documents_governance.sql:/docker-entrypoint-initdb.d/04_migration_003.sql:ro
+      - ./infra/migrations/004_reporting_views.sql:/docker-entrypoint-initdb.d/05_migration_004.sql:ro
+      - ./infra/migrations/005_budget_reservations.sql:/docker-entrypoint-initdb.d/06_migration_005.sql:ro
+      - ./infra/migrations/006_model_routes_and_hitl.sql:/docker-entrypoint-initdb.d/07_migration_006.sql:ro
+      - ./infra/migrations/007_ocr_and_retrieval_meta.sql:/docker-entrypoint-initdb.d/08_migration_007.sql:ro
+      - ./infra/migrations/008_conversations_messages_meta.sql:/docker-entrypoint-initdb.d/09_migration_008.sql:ro
     healthcheck:
       <<: *hc
-      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U ${POSTGRES_USER:-sovereign_app} -d ${POSTGRES_DB:-sovereign}"]
+    restart: unless-stopped
     networks: [internal]
 
   redis:
     image: redis:7-alpine
-    profiles: ["sovereign-cloud", "air-gapped-gpu"]
-    command: ["redis-server", "--appendonly", "no", "--maxmemory", "256mb", "--maxmemory-policy", "allkeys-lru"]
+    profiles: ["sovereign-lite", "enterprise-full", "gpu-local"]
+    command: ["redis-server", "--appendonly", "no", "--maxmemory", "256mb",
+              "--maxmemory-policy", "allkeys-lru"]
     healthcheck:
       <<: *hc
       test: ["CMD", "redis-cli", "ping"]
+    restart: unless-stopped
     networks: [internal]
 
-  # ------------------------- الهوية ---------------------------
   keycloak:
-    image: quay.io/keycloak/keycloak:26.0
-    profiles: ["sovereign-cloud", "air-gapped-gpu"]
-    command: ["start-dev", "--http-enabled=true", "--hostname=keycloak", "--proxy-headers=xforwarded"]
+    image: keycloak/keycloak:26.0@sha256:ecd43971114b0c764f8a3288dddab73f98cb473daccc4feaffe4dc14adeaf866
+    platform: linux/amd64
+    profiles: ["enterprise-full"]
+    entrypoint: ["/bin/sh", "/opt/keycloak-entrypoint.sh"]
+    command: []
     environment:
-      KC_BOOTSTRAP_ADMIN_USERNAME: ${KC_ADMIN_USER}
-      KC_BOOTSTRAP_ADMIN_PASSWORD: ${KC_ADMIN_PASSWORD}
+      APP_ENV: ${APP_ENV:-development}
+      KEYCLOAK_REALM_FILE: ${KEYCLOAK_REALM_FILE:-realm-prod.json}
+      KC_BOOTSTRAP_ADMIN_USERNAME: ${KC_ADMIN_USER:-admin}
+      KC_BOOTSTRAP_ADMIN_PASSWORD: ${KC_ADMIN_PASSWORD:?KC_ADMIN_PASSWORD مطلوب}
       KC_DB: postgres
-      KC_DB_URL: jdbc:postgresql://postgres:5432/${POSTGRES_DB}
-      KC_DB_USERNAME: ${POSTGRES_USER}
+      KC_DB_URL: jdbc:postgresql://postgres:5432/keycloak
+      KC_DB_USERNAME: ${POSTGRES_USER:-sovereign_app}
       KC_DB_PASSWORD: ${POSTGRES_PASSWORD}
+      KC_HEALTH_ENABLED: "true"
+      KC_HTTP_ENABLED: "true"
+      KC_HTTP_RELATIVE_PATH: /auth
+      KC_PROXY_HEADERS: xforwarded
+      KC_HOSTNAME: ${KEYCLOAK_PUBLIC_URL:-https://localhost:${EDGE_PORT:-8443}/auth}
+      KC_HOSTNAME_STRICT: "true"
+    volumes:
+      - ./infra/keycloak/${KEYCLOAK_REALM_FILE:-realm-prod.json}:/opt/keycloak/data/import/realm.json:ro
+      - ./scripts/keycloak_entrypoint.sh:/opt/keycloak-entrypoint.sh:ro
     depends_on:
       postgres: { condition: service_healthy }
     healthcheck:
       <<: *hc
+      interval: 20s
+      start_period: 240s
+      retries: 10
       test: ["CMD-SHELL", "exec 3<>/dev/tcp/127.0.0.1/9000"]
+    restart: unless-stopped
     networks: [internal]
 
-  # ------------------------- البوابة --------------------------
-  nginx:
-    image: nginx:1.27-alpine
-    profiles: ["sovereign-cloud", "air-gapped-gpu"]
-    ports: ["${EDGE_PORT:-8080}:443"]
-    volumes:
-      - ./infra/nginx/nginx.conf:/etc/nginx/nginx.conf:ro
-      - ./infra/nginx/certs:/etc/nginx/certs:ro
+  langfuse:
+    image: langfuse/langfuse:2@sha256:e7aafd3ccf721821b40f8b2251220b4bb8af5e4877b5c5a8846af5b3318aaf1d
+    platform: linux/amd64
+    profiles: ["enterprise-full"]
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER:-sovereign_app}:${POSTGRES_PASSWORD}@postgres:5432/langfuse
+      NEXTAUTH_SECRET: ${LANGFUSE_NEXTAUTH_SECRET:-}
+      SALT: ${LANGFUSE_SALT:-}
+      ENCRYPTION_KEY: ${LANGFUSE_ENCRYPTION_KEY:-}
+      NEXTAUTH_URL: ${LANGFUSE_PUBLIC_URL:-http://localhost:3001}
+      TELEMETRY_ENABLED: "false"
+      LANGFUSE_INIT_ORG_ID: ${LANGFUSE_INIT_ORG_ID:-wosol-local}
+      LANGFUSE_INIT_ORG_NAME: ${LANGFUSE_INIT_ORG_NAME:-Wosol Local}
+      LANGFUSE_INIT_PROJECT_ID: ${LANGFUSE_INIT_PROJECT_ID:-wosol-local}
+      LANGFUSE_INIT_PROJECT_NAME: ${LANGFUSE_INIT_PROJECT_NAME:-Wosol Local}
+      LANGFUSE_INIT_PROJECT_PUBLIC_KEY: ${LANGFUSE_PUBLIC_KEY:-}
+      LANGFUSE_INIT_PROJECT_SECRET_KEY: ${LANGFUSE_SECRET_KEY:-}
+      LANGFUSE_INIT_USER_EMAIL: ${LANGFUSE_ADMIN_EMAIL:-}
+      LANGFUSE_INIT_USER_NAME: ${LANGFUSE_ADMIN_NAME:-Wosol Admin}
+      LANGFUSE_INIT_USER_PASSWORD: ${LANGFUSE_ADMIN_PASSWORD:-}
+    ports: ["127.0.0.1:${LANGFUSE_HOST_PORT:-3001}:3000"]
     depends_on:
-      api: { condition: service_started }
-      frontend: { condition: service_started }
-    networks: [edge, internal]
+      postgres: { condition: service_healthy }
+    healthcheck:
+      <<: *hc
+      start_period: 300s
+      retries: 10
+      test: ["CMD-SHELL", "node -e \"const os=require('os');const ip=Object.values(os.networkInterfaces()).flat().find(x=>x && x.family==='IPv4' && !x.internal).address;fetch('http://'+ip+':3000/api/public/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))\""]
+    restart: unless-stopped
+    networks: [internal]
 
-  # ------------------------- التطبيقات ------------------------
   api:
     build: { context: ./backend }
-    profiles: ["sovereign-cloud", "air-gapped-gpu"]
-    env_file: ["./infra/.env"]
-    environment:
-      DB_DSN: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
-      REDIS_URL: redis://redis:6379/0
-      EGRESS_MODE: ${EGRESS_MODE:-restricted}
+    profiles: ["sovereign-lite", "enterprise-full", "gpu-local"]
+    environment: *api-env
+    volumes:
+      - ./infra/migrations:/app/infra/migrations:ro
+    ports: ["127.0.0.1:${API_HOST_PORT:-8420}:8420"]
     depends_on:
       postgres: { condition: service_healthy }
       redis: { condition: service_healthy }
+    healthcheck:
+      <<: *hc
+      test: ["CMD-SHELL", "curl -sf http://127.0.0.1:8420/healthz || exit 1"]
+    restart: unless-stopped
     networks: [internal]
 
   frontend:
     build: { context: ./frontend }
-    profiles: ["sovereign-cloud", "air-gapped-gpu"]
+    profiles: ["sovereign-lite", "enterprise-full", "gpu-local"]
+    ports: ["127.0.0.1:${PUBLIC_PORT:-8080}:80"]
     environment:
-      NEXT_PUBLIC_API_BASE: /api
-      KEYCLOAK_URL: ${KEYCLOAK_PUBLIC_URL:-https://keycloak}
-    depends_on: [api]
+      API_INTERNAL_URL: http://api:8420
+    depends_on:
+      api: { condition: service_healthy }
+    healthcheck:
+      <<: *hc
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1/ >/dev/null || exit 1"]
+    restart: unless-stopped
     networks: [internal]
 
-  # ------------------------- vLLM المحلي ----------------------
-  # يعمل فقط في وضع air-gapped-gpu. لا يُثبَّت أي اتصال خارجي:
-  # الوزن (model weights) يُحمّل مسبقاً في /models عبر offline bundle.
+  nginx:
+    image: nginx:1.27-alpine
+    profiles: ["enterprise-full"]
+    ports: ["127.0.0.1:${EDGE_PORT:-8443}:443"]
+    volumes:
+      - ./infra/nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./infra/certs:/etc/nginx/certs:ro
+    depends_on:
+      api: { condition: service_healthy }
+      frontend: { condition: service_healthy }
+      keycloak: { condition: service_healthy }
+    healthcheck:
+      <<: *hc
+      test: ["CMD-SHELL", "wget --no-check-certificate -qO /dev/null https://127.0.0.1/healthz || exit 1"]
+    restart: unless-stopped
+    networks: [internal, edge]
   vllm:
-    image: vllm/vllm-openai:latest
-    profiles: ["air-gapped-gpu"]
-    command: ["--model", "/models/${VLLM_MODEL_DIR}", "--served-model-name", "${VLLM_MODEL_NAME}",
-              "--max-model-len", "32768", "--gpu-memory-utilization", "0.90", "--enable-auto-tool-choice"]
+    image: vllm/vllm-openai:v0.16.0@sha256:d940d90815c6b282337bdffb2cd2a6b32de9efa15456ae72e2633271147e4baa
+    platform: linux/amd64
+    profiles: ["gpu-local"]
+    command: ["--model", "/models/${VLLM_MODEL_DIR:-Qwen3-32B-AWQ}",
+              "--served-model-name", "${VLLM_MODEL_NAME:-sovereign-local}",
+              "--max-model-len", "32768", "--gpu-memory-utilization", "0.90",
+              "--enable-auto-tool-choice"]
+    environment:
+      HF_HUB_OFFLINE: "1"
+      TRANSFORMERS_OFFLINE: "1"
     volumes: ["./models:/models:ro"]
     deploy:
       resources:
         reservations:
           devices: [{ driver: nvidia, count: 1, capabilities: [gpu] }]
+    healthcheck:
+      <<: *hc
+      interval: 30s
+      start_period: 180s
+      test: ["CMD-SHELL", "curl -sf http://127.0.0.1:8000/v1/models || exit 1"]
     networks:
       internal:
         aliases: [vllm]
-        # 🔒 لا توجد واجهة خارجية ولا egress
+    restart: unless-stopped
+
+  ocr-local:
+    image: ${OCR_LOCAL_IMAGE:-paddlepaddle/paddleocr-server:ar-gpu-local}
+    platform: linux/amd64
+    profiles: ["gpu-local"]
+    environment:
+      OCR_ENGINE: ${OCR_LOCAL_ENGINE:-paddle}
+      OCR_LANG: ${OCR_LOCAL_LANG:-ar}
+      HF_HUB_OFFLINE: "1"
+      TRANSFORMERS_OFFLINE: "1"
+      MODEL_DIR: /models/ocr
+    volumes: ["./models:/models:ro"]
+    deploy:
+      resources:
+        reservations:
+          devices: [{ driver: nvidia, count: 1, capabilities: [gpu] }]
     healthcheck:
       <<: *hc
-      test: ["CMD-SHELL", "curl -sf http://127.0.0.1:8000/v1/models || exit 1"]
+      interval: 30s
+      start_period: 120s
+      test: ["CMD-SHELL", "curl -sf http://127.0.0.1:8091/healthz || exit 1"]
+    networks:
+      internal:
+        aliases: [ocr-local]
+    restart: unless-stopped
+
+  reranker-local:
+    image: ${RERANKER_LOCAL_IMAGE:-ghcr.io/huggingface/text-embeddings-inference:1.6}
+    platform: linux/amd64
+    profiles: ["gpu-local"]
+    command: ["--model-id", "/models/${RERANKER_MODEL_DIR:-bge-reranker-v2-m3}", "--port", "8092"]
+    environment:
+      HF_HUB_OFFLINE: "1"
+      TRANSFORMERS_OFFLINE: "1"
+    volumes: ["./models:/models:ro"]
+    deploy:
+      resources:
+        reservations:
+          devices: [{ driver: nvidia, count: 1, capabilities: [gpu] }]
+    healthcheck:
+      <<: *hc
+      interval: 30s
+      start_period: 120s
+      test: ["CMD-SHELL", "curl -sf http://127.0.0.1:8092/health || exit 1"]
+    networks:
+      internal:
+        aliases: [reranker-local]
+    restart: unless-stopped
 
 networks:
-  # edge: يرى المتصفح فقط Nginx
-  edge:
-    driver: bridge
-  # internal: لا اتصال بالإنترنت — all egress blocked
   internal:
     driver: bridge
     internal: true
+  # Dedicated non-internal ingress network attached strictly to nginx so port 443
+  # publishes cleanly to the host in one command without a temporary override.
+  edge:
+    driver: bridge
 
 volumes:
   pgdata:

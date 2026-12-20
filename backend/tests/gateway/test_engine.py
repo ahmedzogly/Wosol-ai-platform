@@ -4,12 +4,13 @@ import socket
 import sys
 from pathlib import Path
 
+import httpx
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from gateway.crypto import generate_kek  # noqa: E402
-from gateway.engine import Route, SovereignModelGateway  # noqa: E402
+from gateway.engine import Route, SovereignModelGateway, provider_failure_code  # noqa: E402
 from gateway.policy import PolicyViolation, Tier  # noqa: E402
 
 KEK = base64.b64decode(generate_kek())
@@ -35,9 +36,10 @@ class FakeTransport:
             raise OSError("connection refused")
         return self.models, 12.5
 
-    def chat_probe(self, url, api_key, model):
+    def chat(self, url, api_key, payload):
         self.calls.append(url)
-        return {"ok": True, "status": 200}
+        return {"text": "unit-test provider response", "tokens_in": 100, "tokens_out": 10,
+                "latency_ms": 12, "model": payload["model"]}
 
 
 @pytest.fixture()
@@ -46,7 +48,8 @@ def gw(monkeypatch):
     monkeypatch.setattr(ssrf.socket, "getaddrinfo", _resolver)
     import gateway.engine as engine
     monkeypatch.setattr(engine, "validate_base_url", lambda *a, **k: ssrf.validate_base_url(*a, **k))
-    g = SovereignModelGateway(KEK, transport=FakeTransport(), audit_sink=lambda r: audit.append(r))
+    g = SovereignModelGateway(KEK, transport=FakeTransport(), audit_sink=lambda r: audit.append(r),
+                              egress_mode="global_cloud")
     return g
 
 
@@ -85,6 +88,26 @@ def test_air_gapped_route_never_uses_cloud(gw):
     assert out["sovereignty_tier"] == "air_gapped"
 
 
+def test_chat_tier_inherits_effective_tenant_ceiling_and_keeps_stricter_requests(gw):
+    gw.tenant_max_tiers[TENANT] = Tier.EGYPT_SOVEREIGN
+    assert gw.resolve_chat_tier(TENANT) is Tier.EGYPT_SOVEREIGN
+    assert gw.resolve_chat_tier(TENANT, "air_gapped") is Tier.AIR_GAPPED
+
+
+def test_chat_tier_rejects_egress_and_tenant_ceiling_relaxation(gw):
+    gw.egress_mode = "egypt_sovereign"
+    gw.tenant_max_tiers[TENANT] = Tier.EGYPT_SOVEREIGN
+    with pytest.raises(PolicyViolation) as exc:
+        gw.resolve_chat_tier(TENANT, "global_cloud")
+    assert exc.value.code == "EGRESS_MODE_BLOCKED"
+
+    gw.egress_mode = "global_cloud"
+    gw.tenant_max_tiers[TENANT] = Tier.AIR_GAPPED
+    with pytest.raises(PolicyViolation) as exc:
+        gw.resolve_chat_tier(TENANT, "egypt_sovereign")
+    assert exc.value.code == "TENANT_TIER_BLOCKED"
+
+
 def test_route_pointing_to_weaker_provider_is_rejected_at_config_time(gw):
     onprem, cloud = _providers(gw)
     with pytest.raises(PolicyViolation) as exc:
@@ -94,7 +117,7 @@ def test_route_pointing_to_weaker_provider_is_rejected_at_config_time(gw):
 
 def test_denied_route_is_audited(gw):
     onprem, cloud = _providers(gw)
-    gw.set_routes([Route("chat_fast", 0, cloud.id, "gpt-x", Tier.GLOBAL_CLOUD)])
+    gw.set_routes([Route("chat_fast", 0, cloud.id, "Qwen3.8-27B-FP8", Tier.GLOBAL_CLOUD)])
     audit.clear()
     with pytest.raises(PolicyViolation):
         gw.complete(task_profile="chat_fast", messages=[{"role": "user", "content": "سري"}],
@@ -105,8 +128,8 @@ def test_denied_route_is_audited(gw):
 def test_budget_cap_blocks_call_and_audits(gw):
     onprem, _ = _providers(gw)
     gw.set_routes([Route("chat_fast", 0, onprem.id, "Qwen3.8-27B-FP8", Tier.AIR_GAPPED,
-                         cost_in_per_1k=100.0, cost_out_per_1k=100.0)])
-    gw.set_budget(TENANT, 0.5)
+                         cost_in_per_1k=1.25, cost_out_per_1k=1.25)])
+    gw.set_budget(TENANT, 5.2)
     gw.complete(task_profile="chat_fast", messages=[{"role": "user", "content": "x" * 4000}],
                 requested_tier=Tier.AIR_GAPPED, tenant_id=TENANT, max_tokens=100)
     assert gw.budget_status(TENANT)["spent_egp"] > 0
@@ -138,3 +161,60 @@ def test_failed_discovery_marks_provider_failed(gw):
                              api_key="sk-broken-4444", tier=Tier.GLOBAL_CLOUD)
     assert p.status == "failed"
     assert p.last_check_error
+
+
+def test_embedding_route_accepts_unique_full_model_id_for_short_config(gw):
+    gw._transport.models = [{"id": "SovereignEG/embeddinggemma-300m", "dim": 768}]
+    provider = gw.register_provider(
+        slug="sovereigneg-embed", display_name="SovereignEG",
+        base_url="https://provider.example/v1", api_key="sk-embed-5555",
+        tier=Tier.EGYPT_SOVEREIGN, tenant_id=TENANT,
+    )
+    route = Route("embedding", 0, provider.id, "SovereignEG/embeddinggemma-300m",
+                  Tier.EGYPT_SOVEREIGN, tenant_id=TENANT)
+    gw.set_routes([route])
+
+    selected_provider, selected_route = gw._decide_embedding(
+        "embeddinggemma-300m", Tier.EGYPT_SOVEREIGN, TENANT)
+
+    assert selected_provider.id == provider.id
+    assert selected_route.model_name == "SovereignEG/embeddinggemma-300m"
+
+
+def test_embedding_route_rejects_ambiguous_short_model_id(gw):
+    gw._transport.models = [
+        {"id": "provider-a/embeddinggemma-300m", "dim": 768},
+        {"id": "provider-b/embeddinggemma-300m", "dim": 768},
+    ]
+    provider = gw.register_provider(
+        slug="ambiguous-embed", display_name="Ambiguous Embed",
+        base_url="https://provider.example/v1", api_key="sk-embed-6666",
+        tier=Tier.EGYPT_SOVEREIGN, tenant_id=TENANT,
+    )
+    gw.set_routes([
+        Route("embedding", 0, provider.id, "provider-a/embeddinggemma-300m",
+              Tier.EGYPT_SOVEREIGN, tenant_id=TENANT),
+        Route("embedding", 1, provider.id, "provider-b/embeddinggemma-300m",
+              Tier.EGYPT_SOVEREIGN, tenant_id=TENANT),
+    ])
+
+    with pytest.raises(PolicyViolation) as exc:
+        gw._decide_embedding("embeddinggemma-300m", Tier.EGYPT_SOVEREIGN, TENANT)
+    assert exc.value.code == "NO_ELIGIBLE_PROVIDER"
+
+
+def test_provider_failure_code_reports_http_status_without_response_details():
+    request = httpx.Request("POST", "https://provider.example/v1/embeddings")
+    response = httpx.Response(502, request=request, text="sensitive provider body")
+    exc = httpx.HTTPStatusError("upstream failure", request=request, response=response)
+
+    code = provider_failure_code(exc)
+
+    assert code == "HTTP_502"
+    assert "sensitive provider body" not in code
+    assert "provider.example" not in code
+
+
+def test_provider_failure_code_classifies_timeout_and_connection_errors():
+    assert provider_failure_code(httpx.ReadTimeout("timeout")) == "TIMEOUT"
+    assert provider_failure_code(httpx.ConnectError("connect failed")) == "CONNECT_ERROR"

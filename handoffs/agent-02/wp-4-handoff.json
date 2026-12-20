@@ -1,0 +1,88 @@
+{
+  "agent_id": "Agent-02",
+  "phase": "P2",
+  "package": "WP-4",
+  "branch": "feat/v1.1-hardening",
+  "deliverables": [
+    "infra/migrations/005_budget_reservations.sql: idempotent migration creating tenant_monthly_budgets (PK (tenant_id, month_key)) and budget_reservations (status reserved/settled/released/expired, expires_at default now()+5 minutes, composite index (tenant_id, month_key, status, expires_at)); wired into docker-compose.yml and scripts/validate_compose.py",
+    "backend/db/repositories.py: BudgetRepo with short per-tenant SELECT ... FOR UPDATE on tenant_monthly_budgets (UTC month boundaries, hot-path lock before fallback counter initialization), automatic expiry of TTL-elapsed reservations, atomic settle/release, and one-shot budget.warning claim at >=80%",
+    "backend/gateway/engine.py: removed global threading.RLock held across upstream HTTP calls; replaced with two-phase reserve/commit-before-HTTP then settle/release-after-HTTP flow (plus per-tenant in-memory fallback when no BudgetRepo is configured); added warning/utilization_pct/reserved_egp fields to budget_status() while preserving all existing contract fields and Arabic BUDGET_EXCEEDED message",
+    "backend/tests/integration/conftest.py: added isolated WP4_TEST_DATABASE_DSN loopback guard (127.0.0.1:55432/sovereign_test only) and schema initialization strictly restricted to the isolated WP-4 container",
+    "backend/tests/integration/test_budget_postgres.py: real PostgreSQL 16 integration tests covering TTL expiry auto-release, HTTP failure release, one-shot budget.warning and Arabic BUDGET_EXCEEDED rejection, 1000 concurrent multi-process requests with zero overshoot/deadlock, and before/after RLock vs two-phase row-lock contention measurement with multi-tenant overlap",
+    "backend/tests/integration/test_audit_postgres.py: expanded concurrency stress test to 200 concurrent writes across 4 processes x 8 threads verifying pg_advisory_xact_lock hash-chain integrity",
+    "docs/V1.1_HARDENING_TRACKER.md: closed AC-P2-01 through AC-P2-05, updated P2 to 5/10 (50.00%) and overall to 23/53 (43.40%), checked WP-4 sign-off box, and appended Progress Log entry"
+  ],
+  "contracts_touched": [],
+  "tests_passed": true,
+  "test_summary": {
+    "wp4_integration_pg16": "9 passed in 134.37s (0 failed) against isolated pgvector/pgvector:pg16 container with synchronous_commit=on",
+    "offline_pytest": "324 passed, 2 deselected, 0 failed in 41.74s; WeasyPrint DLL runtime enabled; pre-existing JWT InsecureKeyLengthWarning only",
+    "validate_compose": "sovereign-lite 4/4, enterprise-full 7/7, gpu-local 5/5; compose سليم",
+    "migration_idempotency": "005_budget_reservations.sql applied twice with ON_ERROR_STOP=1 against isolated PG16; second run emitted expected already exists notices cleanly"
+  },
+  "measurements": {
+    "wp4_1000_multiprocess": {
+      "raw_output": "WP4_1000_RESULT=requests=1000,completed=199,blocked=801,spent_egp=3.582000,cap_egp=3.60,reserved_egp=0.000000,deadlocks=0,blocked_audits=801,warning_audits=1,elapsed_ms=87600.2,row_lock_wait_p50_ms=3167.090,row_lock_wait_p95_ms=4831.930,row_lock_wait_max_ms=8731.916",
+      "processes": 4,
+      "threads_per_process": 12,
+      "upstream_delay_ms": 30,
+      "synchronous_commit": "on",
+      "requests": 1000,
+      "completed": 199,
+      "blocked": 801,
+      "spent_egp": 3.582,
+      "cap_egp": 3.6,
+      "reserved_egp": 0.0,
+      "overshoot_egp": 0.0,
+      "deadlocks": 0,
+      "blocked_audits": 801,
+      "warning_audits": 1,
+      "elapsed_ms": 87600.2,
+      "row_lock_wait_p50_ms": 3167.09,
+      "row_lock_wait_p95_ms": 4831.93,
+      "row_lock_wait_max_ms": 8731.916,
+      "environment_note": "Docker Desktop virtual disk fsync latency measured at 131.2 ms per synchronous_commit=on write (vs 12.7 ms with synchronous_commit=off and 1.8 ms per SELECT 1); production durability was kept at synchronous_commit=on"
+    },
+    "lock_before_after": {
+      "raw_output": "WP4_LOCK_MEASUREMENTS=rlock_before_wait_p50_ms=1066.987,rlock_before_elapsed_ms=2143.392,postgres_after_row_wait_p50_ms=113.975,postgres_after_row_wait_max_ms=312.063,no_global_lock_elapsed_ms=944.533,upstream_overlap_before=1,upstream_overlap_max=2,different_tenants_serialized=false",
+      "call_count": 12,
+      "upstream_delay_ms": 30,
+      "rlock_before_wait_p50_ms": 1066.987,
+      "rlock_before_elapsed_ms": 2143.392,
+      "postgres_after_row_wait_p50_ms": 113.975,
+      "postgres_after_row_wait_max_ms": 312.063,
+      "no_global_lock_elapsed_ms": 944.533,
+      "upstream_overlap_before": 1,
+      "upstream_overlap_max": 2,
+      "different_tenants_serialized": false
+    },
+    "audit_200_concurrent": {
+      "raw_output": "AUDIT_200_VERIFY={\"valid\":true,\"entries_checked\":200,\"first_broken_seq\":null}",
+      "processes": 4,
+      "threads_per_process": 8,
+      "valid": true,
+      "entries_checked": 200,
+      "first_broken_seq": null
+    }
+  },
+  "security_checks": {
+    "no_contracts_modified": true,
+    "live_sovereign_db_untouched": true,
+    "original_sovereign_ai_containers_healthy": true,
+    "infra_env_not_read_or_printed": true,
+    "no_sovereigneg_requests": true,
+    "isolated_pg16_container_removed": true,
+    "wp5_not_started": true
+  },
+  "original_sovereign_containers_after_cleanup": [
+    "sovereign-ai-api-1 Up 39 hours (healthy)",
+    "sovereign-ai-frontend-1 Up 39 hours (healthy)",
+    "sovereign-ai-postgres-1 Up 45 hours (healthy)",
+    "sovereign-ai-redis-1 Up 46 hours (healthy)"
+  ],
+  "progress": {
+    "P2": "5 / 10 = 50.00%",
+    "overall": "23 / 53 = 43.40%"
+  },
+  "ready_for_review": true
+}

@@ -108,6 +108,37 @@ _SAFE_LLM_INTENTS = frozenset({
     GENERAL, CONTRACT, MONEY, POLICY_COMPARE, COMPLIANCE_CHECK, SUMMARY, MULTI_DEPT,
 })
 _ARABIC_DIGIT_TRANS = str.maketrans("٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹٬٫×÷", "01234567890123456789,.*/")
+_DIGIT_ONLY_TRANS = str.maketrans("٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹٬٫", "01234567890123456789,.")
+_FULL_DATE_RE = re.compile(
+    r"(?<!\d)(?:\d{4}\s*[/\-]\s*\d{1,2}\s*[/\-]\s*\d{1,2}|\d{1,2}\s*[/\-]\s*\d{1,2}\s*[/\-]\s*\d{4})(?!\d)"
+)
+_FISCAL_YEAR_CONTEXT_RE = re.compile(
+    r"((?:للعام|العام|عام|للسنة|السنة|سنة|المالي|المالية|مالي|مالية|FY)\s*)"
+    r"(?:19|20|21)\d{2}\s*[/\-]\s*(?:(?:19|20|21)\d{2}|\d{2})(?!\d)",
+    re.IGNORECASE,
+)
+_DOC_REF_SLASH_RE = re.compile(
+    r"((?:رقم|قرار|قانون|مرسوم|كتاب|منشور|المادة|مادة|البند|بند|الفقرة|فقرة|الملحق|ملحق)\s*[\(\[]?\s*)"
+    r"\d{1,4}\s*/\s*\d{1,4}(?!\d)"
+)
+_FISCAL_YEAR_SLASH_RE = re.compile(
+    r"(?<!\d)(?:19|20|21)\d{2}\s*/\s*(?:(?:19|20|21)\d{2}|\d{2})(?!\d)"
+)
+_YEAR_RANGE_DASH_RE = re.compile(
+    r"(?<!\d)(?:19|20|21)\d{2}\s*-\s*(?:19|20|21)\d{2}(?!\d)"
+)
+
+
+def _normalize_calc_text(text: str, *, explicit_calc: bool) -> str:
+    """Normalize digits and strip dates, fiscal years, and doc references before calc detection."""
+    cleaned = text.translate(_DIGIT_ONLY_TRANS)
+    cleaned = _FULL_DATE_RE.sub(" ", cleaned)
+    cleaned = _FISCAL_YEAR_CONTEXT_RE.sub(r"\1 ", cleaned)
+    cleaned = _DOC_REF_SLASH_RE.sub(r"\1 ", cleaned)
+    if not explicit_calc:
+        cleaned = _FISCAL_YEAR_SLASH_RE.sub(" ", cleaned)
+        cleaned = _YEAR_RANGE_DASH_RE.sub(" ", cleaned)
+    return cleaned.replace("×", "*").replace("÷", "/")
 
 
 def llm_planner_enabled() -> bool:
@@ -154,15 +185,16 @@ def deterministic_plan(message: str) -> AgentPlan:
         )
 
     is_money = any(w in text for w in _MONEY_WORDS)
-    normalized_expr_text = text.translate(_ARABIC_DIGIT_TRANS)
+    explicit_calc = any(w in text for w in _CALC_WORDS)
+    normalized_expr_text = _normalize_calc_text(text, explicit_calc=explicit_calc)
     has_expr_pattern = bool(re.search(r"\d\s*[+\-*/]\s*\d", normalized_expr_text))
-    wants_calc = any(w in text for w in _CALC_WORDS) or has_expr_pattern
+    wants_calc = explicit_calc or has_expr_pattern
     is_contract = any(w in text for w in _CONTRACT_WORDS)
     is_compare = any(w in text for w in _POLICY_COMPARE_WORDS) and "الفرق الحسابي" not in text
     is_compliance = any(w in text for w in _COMPLIANCE_WORDS)
     is_summary = any(w in text for w in _SUMMARY_WORDS)
     departments = _matched_departments(text)
-    expr = _extract_expression(text) if (wants_calc or is_money) else None
+    expr = _extract_expression(text, explicit_calc=explicit_calc) if (wants_calc or is_money) else None
 
     if expr and (wants_calc or is_money):
         intent = MONEY if is_money else CALC
@@ -276,18 +308,17 @@ def plan(
 _EXPR_RE = re.compile(r"[0-9][0-9\s,.*+/\-()%]*")
 
 
-def _extract_expression(text: str) -> str | None:
+def _extract_expression(text: str, *, explicit_calc: bool = False) -> str | None:
     """يستخرج تعبيراً حسابياً صالحاً من النص العربي (يدعم الأرقام العربية-الهندية ويزيل فواصل الآلاف)."""
-    normalized = text.translate(_ARABIC_DIGIT_TRANS)
-    m = _EXPR_RE.search(normalized)
-    if not m:
-        return None
-    expr = m.group(0).replace(",", "").strip()
-    if not re.search(r"[+\-*/]", expr):
-        return None
-    if not re.fullmatch(r"[0-9\s.*+/\-()%]+", expr):
-        return None
-    return expr
+    normalized = _normalize_calc_text(text, explicit_calc=explicit_calc)
+    for m in _EXPR_RE.finditer(normalized):
+        expr = m.group(0).replace(",", "").strip()
+        if not re.search(r"[+\-*/]", expr):
+            continue
+        if not re.fullmatch(r"[0-9\s.*+/\-()%]+", expr):
+            continue
+        return expr
+    return None
 
 
 # ------------------------------------------------------------------ التدفّق

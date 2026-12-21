@@ -14,12 +14,51 @@ from __future__ import annotations
 
 import io
 import os
+import re
 from dataclasses import dataclass
 
 from .ports import DocumentParser, ParsedDocument, ParsedPage
 
 MIN_TEXT_PER_PAGE = 40          # أقل من ذلك = صفحة مصوّرة/فارغة
 MAX_PAGES = 600
+_CID_RE = re.compile(r"\(cid:\d+\)")
+_AR_ONLY_TOKEN_RE = re.compile(r"^[\u0621-\u063A\u0641-\u064A]+$")
+
+
+def assess_pdf_text_quality(text: str) -> str | None:
+    """رصد تلف طبقة النص العربي في PDF (CMap معطوب أو أشكال عرض معكوسة أو حروف متفرقة)."""
+    if not text:
+        return None
+    non_ws = 0
+    pres_forms = 0
+    std_arabic = 0
+    bad_glyphs = 0
+    for ch in text:
+        if ch.isspace():
+            continue
+        non_ws += 1
+        code = ord(ch)
+        if (0xFB50 <= code <= 0xFDFF) or (0xFE70 <= code <= 0xFEFE):
+            pres_forms += 1
+        elif (0x0621 <= code <= 0x063A) or (0x0641 <= code <= 0x064A):
+            std_arabic += 1
+        elif code == 0xFFFD or (0xE000 <= code <= 0xF8FF) or (code < 0x20):
+            bad_glyphs += 1
+
+    if len(_CID_RE.findall(text)) >= 3 or (non_ws >= 20 and (bad_glyphs / non_ws) >= 0.10):
+        return "broken_cmap_glyphs"
+
+    total_arabic = pres_forms + std_arabic
+    if pres_forms >= 15 and total_arabic > 0 and (pres_forms / total_arabic) >= 0.20:
+        return "broken_arabic_presentation_forms"
+
+    if total_arabic >= 20:
+        ar_tokens = [tok for tok in text.split() if _AR_ONLY_TOKEN_RE.match(tok)]
+        if len(ar_tokens) >= 12:
+            single_non_waw = sum(1 for tok in ar_tokens if len(tok) == 1 and tok != "و")
+            if (single_non_waw / len(ar_tokens)) >= 0.45:
+                return "fragmented_arabic_text"
+    return None
 
 
 class ParserUnavailable(RuntimeError):
@@ -163,13 +202,21 @@ class TextPdfParser:
                 text = (page.extract_text() or "").replace("\x00", "").strip()
             except Exception:  # noqa: BLE001
                 text = ""
-            if len(text) < MIN_TEXT_PER_PAGE:
+            quality_issue = assess_pdf_text_quality(text) if len(text) >= MIN_TEXT_PER_PAGE else None
+            if len(text) < MIN_TEXT_PER_PAGE or quality_issue is not None:
                 if ocr_ready:
                     if ocr_pages_attempted >= max_ocr_pages:
-                        warnings.append(
-                            f"صفحة {idx}: تم تجاوز الحد الأقصى لصفحات OCR ({max_ocr_pages} — OCR_MAX_PAGES) "
-                            "— تُركت الصفحة دون معالجة لحماية موارد المعالج."
-                        )
+                        if quality_issue is not None:
+                            warnings.append(
+                                f"صفحة {idx}: تم رصد تلف في طبقة النص العربي ({quality_issue}) "
+                                f"وتم تجاوز الحد الأقصى لصفحات OCR ({max_ocr_pages} — OCR_MAX_PAGES) "
+                                "— أُبقي النص المستخرج كما هو لحماية موارد المعالج."
+                            )
+                        else:
+                            warnings.append(
+                                f"صفحة {idx}: تم تجاوز الحد الأقصى لصفحات OCR ({max_ocr_pages} — OCR_MAX_PAGES) "
+                                "— تُركت الصفحة دون معالجة لحماية موارد المعالج."
+                            )
                         pages.append(ParsedPage(page=idx, text=text, is_ocr=False, confidence=0.0,
                                                 section_path=f"صفحة {idx}"))
                         continue
@@ -177,8 +224,8 @@ class TextPdfParser:
                     try:
                         sub_images, img_err = _page_substantive_images(page)
                         targets: list[tuple[bytes, str]]
-                        # Rasterize whole page if vector/no substantive images, image read error, or many tiled strips.
-                        if (not sub_images or img_err or len(sub_images) > 4):
+                        # Corrupted vector text layers MUST rasterize the whole page (not only embedded images).
+                        if quality_issue is not None or not sub_images or img_err or len(sub_images) > 4:
                             try:
                                 page_png = rasterize_pdf_page(data, idx, timeout_s=page_timeout)
                                 targets = [(page_png, "image/png")]
@@ -211,33 +258,65 @@ class TextPdfParser:
                                         page_engines.append(eng)
 
                         ocr_text = "\n".join(chunk_texts).strip()
-                        if ocr_text:
+                        min_ocr_len = (
+                            max(20, min(MIN_TEXT_PER_PAGE, len(text) // 4))
+                            if quality_issue is not None
+                            else 1
+                        )
+                        if ocr_text and len(ocr_text) >= min_ocr_len:
                             ocr_used = True
                             page_conf = min(page_confs) if page_confs else 0.0
                             ocr_confidences.append(page_conf)
                             for eng in page_engines:
                                 if eng not in ocr_engines:
                                     ocr_engines.append(eng)
-                            combined = f"{text}\n{ocr_text}".strip() if (text and text not in ocr_text) else ocr_text
+                            loc_meta: dict[str, object] = {
+                                "kind": "pdf_ocr_page",
+                                "page": idx,
+                                "engine": ",".join(page_engines),
+                                "images_processed": len(targets),
+                            }
+                            if quality_issue is not None:
+                                combined = ocr_text
+                                loc_meta["reason"] = quality_issue
+                                warnings.append(
+                                    f"صفحة {idx}: تم رصد تلف في طبقة النص العربي ({quality_issue}) "
+                                    "— أُعيدت قراءة الصفحة تلقائياً عبر OCR."
+                                )
+                            else:
+                                combined = f"{text}\n{ocr_text}".strip() if (text and text not in ocr_text) else ocr_text
                             pages.append(ParsedPage(
                                 page=idx,
                                 text=combined,
                                 is_ocr=True,
                                 confidence=page_conf,
                                 section_path=f"صفحة {idx} (OCR)",
-                                location_meta={
-                                    "kind": "pdf_ocr_page",
-                                    "page": idx,
-                                    "engine": ",".join(page_engines),
-                                    "images_processed": len(targets),
-                                },
+                                location_meta=loc_meta,
                             ))
                             continue
-                        warnings.append(f"صفحة {idx}: أعاد OCR نصاً فارغاً — وُسمت quarantined")
+                        if quality_issue is not None:
+                            warnings.append(
+                                f"صفحة {idx}: تم رصد تلف في طبقة النص العربي ({quality_issue}) "
+                                "ولم يُنتج OCR نصاً بديلاً كافياً — أُبقي النص المستخرج كما هو."
+                            )
+                        else:
+                            warnings.append(f"صفحة {idx}: أعاد OCR نصاً فارغاً — وُسمت quarantined")
                     except (ParserUnavailable, OCRUnavailable) as exc:
-                        warnings.append(f"صفحة {idx}: {exc}")
+                        if quality_issue is not None:
+                            warnings.append(
+                                f"صفحة {idx}: تم رصد تلف في طبقة النص العربي ({quality_issue}) "
+                                f"وتعذّر OCR ({exc}) — أُبقي النص المستخرج كما هو."
+                            )
+                        else:
+                            warnings.append(f"صفحة {idx}: {exc}")
                 else:
-                    warnings.append(f"صفحة {idx}: نص غير كافٍ — تحتاج OCR (وُسمت quarantined)")
+                    if quality_issue is not None:
+                        warnings.append(
+                            f"صفحة {idx}: تم رصد تلف في طبقة النص العربي ({quality_issue}) "
+                            "وخدمة OCR غير متاحة — أُبقي النص المستخرج كما هو."
+                        )
+                    else:
+                        warnings.append(f"صفحة {idx}: نص غير كافٍ — تحتاج OCR (وُسمت quarantined)")
                 pages.append(ParsedPage(page=idx, text=text, is_ocr=False, confidence=0.0,
                                         section_path=f"صفحة {idx}"))
                 continue

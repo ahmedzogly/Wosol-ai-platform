@@ -177,6 +177,21 @@ class AppState:
         return self.pg.acl_policies.list_for_tenant(tenant_id)
 
     @staticmethod
+    def _json_safe_digest_value(val: Any) -> Any:
+        import uuid as _uuid
+        from decimal import Decimal as _Decimal
+
+        if isinstance(val, _uuid.UUID):
+            return str(val)
+        if isinstance(val, _Decimal):
+            return float(val)
+        if isinstance(val, dict):
+            return {k: AppState._json_safe_digest_value(v) for k, v in val.items()}
+        if isinstance(val, (list, tuple)):
+            return [AppState._json_safe_digest_value(v) for v in val]
+        return val
+
+    @staticmethod
     def _audit_fields(rec: dict[str, Any]) -> dict[str, Any]:
         allowed = {"action", "tenant_id", "user_id", "provider_id", "model_name",
                    "sovereignty_tier", "doc_ids", "cost_egp", "payload_digest"}
@@ -184,8 +199,8 @@ class AppState:
         out.setdefault("payload_digest", "")
         if not out.get("payload_digest"):
             from audit.hash_chain import payload_digest
-            out["payload_digest"] = payload_digest(rec)
-        out["doc_ids"] = tuple(out.get("doc_ids") or ())
+            out["payload_digest"] = payload_digest(AppState._json_safe_digest_value(rec))
+        out["doc_ids"] = tuple(str(doc_id) for doc_id in (out.get("doc_ids") or ()))
         return out
 
 
@@ -283,7 +298,7 @@ def current_user(request: Request) -> CurrentUser:
 # --------------------------------------------------------------------------
 app = FastAPI(
     title="Wosol AI — وصول · Enterprise AI Platform",
-    version="1.2.6",
+    version="1.2.7",
     description="عقود: contracts/openapi.yaml · الضوابط: security/GUARDRAILS.md",
 )
 
@@ -851,10 +866,15 @@ class CalcBody(BaseModel):
 
 @app.post("/v1/tools/calc", tags=["chat"])
 def calc(body: CalcBody, user: CurrentUser = Depends(current_user)) -> dict[str, Any]:
+    from agents.graph import format_calc_error_ar
+
     try:
         return calculate(body.expression, body.precision).as_dict()
     except CalcError as exc:
-        raise HTTPException(status_code=400, detail={"code": "CALC_REJECTED", "message": str(exc)}) from exc
+        raise HTTPException(status_code=400, detail={
+            "code": "CALC_REJECTED",
+            "message": format_calc_error_ar(exc),
+        }) from exc
 
 
 # ---------------------- رفع المستندات (WP-7) -----------------------------
@@ -1123,7 +1143,7 @@ async def upload_document(
             "code": "DOCUMENT_QUARANTINED" if status_val == "quarantined" else "INGEST_FAILED",
             "message": getattr(rec, "error", "فشل غير معروف")})
 
-    doc_id = rec.id
+    doc_id = str(rec.id)
     all_warnings = list(dict.fromkeys([*extracted_warnings, *(getattr(rec, "warnings", None) or [])]))
     if getattr(rec, "ocr_used", False):
         STATE.ledger.append(**STATE._audit_fields({

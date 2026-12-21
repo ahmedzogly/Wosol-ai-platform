@@ -387,13 +387,13 @@ class DocumentRepo:
                 (tenant_id, resource_tag, embedding_model_id))
             row = cur.fetchone()
             if row:
-                return row["id"]
+                return str(row["id"])
             cur.execute("""
                 INSERT INTO collections (tenant_id, name_ar, resource_tag, dept_id,
                                          embedding_model_id, embedding_dim)
                 VALUES (%s,%s,%s,%s,%s,%s) RETURNING id""",
                 (tenant_id, name_ar, resource_tag, dept_id, embedding_model_id, embedding_dim))
-            return cur.fetchone()["id"]
+            return str(cur.fetchone()["id"])
 
     def set_external_id(self, doc_id: str, external_id: str, *, tenant_id: str) -> None:
         """يحفظ المعرّف الخارجي (doc-hr-demo) بجانب UUID الداخلي.
@@ -423,15 +423,18 @@ class DocumentRepo:
                 VALUES (%s,%s,%s,%s,%s,%s,%s,'processing',%s)
                 ON CONFLICT (tenant_id, sha256) DO UPDATE SET
                     status = 'processing',
+                    error = NULL,
                     filename = EXCLUDED.filename,
+                    mime_type = EXCLUDED.mime_type,
                     collection_id = EXCLUDED.collection_id,
-                    pages = EXCLUDED.pages
+                    pages = EXCLUDED.pages,
+                    pii_redacted = EXCLUDED.pii_redacted
                 RETURNING id""",
                 (doc_id, tenant_id, collection_id, filename, mime_type, sha256, pages, pii_redacted))
             # 🔴 مهم: عند تكرار نفس المحتوى (sha256) يُعاد استخدام الصف القائم،
             # فالمعرّف الفعلي هو ما تعيده القاعدة لا ما طلبناه — وإلا كُتبت المقاطع
             # تحت معرّف غير موجود (ForeignKeyViolation).
-            return cur.fetchone()["id"]
+            return str(cur.fetchone()["id"])
 
     def set_document_status(self, doc_id: str, status: str, error: str | None = None) -> None:
         with self.f.transaction() as conn, conn.cursor() as cur:

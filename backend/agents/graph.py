@@ -113,8 +113,8 @@ _FULL_DATE_RE = re.compile(
     r"(?<!\d)(?:\d{4}\s*[/\-]\s*\d{1,2}\s*[/\-]\s*\d{1,2}|\d{1,2}\s*[/\-]\s*\d{1,2}\s*[/\-]\s*\d{4})(?!\d)"
 )
 _FISCAL_YEAR_CONTEXT_RE = re.compile(
-    r"((?:للعام|العام|عام|للسنة|السنة|سنة|المالي|المالية|مالي|مالية|FY)\s*)"
-    r"(?:19|20|21)\d{2}\s*[/\-]\s*(?:(?:19|20|21)\d{2}|\d{2})(?!\d)",
+    r"((?:للعام|العام|عام|للسنة|السنة|سنة|المالي|المالية|مالي|مالية|خلال|خالل|FY)\s*)"
+    r"(?:(?:19|20|21)\d{2}|0?\d{2,3})\s*[/\-]\s*(?:(?:19|20|21)\d{2}|0?\d{2,3})(?!\d)",
     re.IGNORECASE,
 )
 _DOC_REF_SLASH_RE = re.compile(
@@ -122,11 +122,118 @@ _DOC_REF_SLASH_RE = re.compile(
     r"\d{1,4}\s*/\s*\d{1,4}(?!\d)"
 )
 _FISCAL_YEAR_SLASH_RE = re.compile(
-    r"(?<!\d)(?:19|20|21)\d{2}\s*/\s*(?:(?:19|20|21)\d{2}|\d{2})(?!\d)"
+    r"(?<!\d)(?:"
+    r"(?:19|20|21)\d{2}\s*/\s*(?:(?:19|20|21)\d{2}|0\d{1,3}|\d{2})"
+    r"|(?:0\d{1,3}|\d{2})\s*/\s*(?:19|20|21)\d{2}"
+    r"|(?:2[0-9]|3[0-5])\s*/\s*(?:2[0-9]|3[0-5])"
+    r")(?!\d)"
 )
+_LEADING_ZERO_SLASH_RE = re.compile(r"(?<!\d)(?:0\d+\s*/\s*\d+|\d+\s*/\s*0\d+)(?!\d)")
 _YEAR_RANGE_DASH_RE = re.compile(
     r"(?<!\d)(?:19|20|21)\d{2}\s*-\s*(?:19|20|21)\d{2}(?!\d)"
 )
+
+_AR_CALC_BOUNDARY_RE = re.compile(
+    r"(?<![\u0621-\u064A])(?:[وفب])?(?:"
+    r"احسب|احسبي|اجمع|اطرح|قسمة|قسمه|ضرب|معادلة|معادله|ناتج|مجموع|"
+    r"الفرق\s+الحسابي|متوسط\s+حسابي"
+    r")(?![\u0621-\u064A])"
+)
+_AR_HISAB_ACCOUNT_RE = re.compile(
+    r"(?:حساب\s+(?:المعاملات|الجاري|بنكي|مصرفي|التوفير|الاستثمار|الأرباح|الارباح|ختامي|الموازنة|الميزانية|العجز|الفائض|مالي|الأوراق|رأس))"
+)
+_AR_HISAB_STANDALONE_RE = re.compile(r"(?<![\u0621-\u064A])(?:[وف])?حساب(?![\u0621-\u064A])")
+_DOC_TITLE_SUMMARY_RE = re.compile(
+    r"(?:وفق[اً]?|بحسب|حسب|من|في|على|راجع)?\s*(?:لـ?)?(?:ال)?ملخص\s+التنفيذي"
+)
+_DOC_REF_CUE_RE = re.compile(
+    r"(?:وفق[اً]?|بحسب|في\s+(?:التقرير|المستند|الملخص|الملف|عينة|العينة|الجدول|اللائحة|العقد|المادة|البند)"
+    r"|من\s+(?:التقرير|المستند|الملخص|الملف|عينة|العينة|الجدول|اللائحة|العقد)"
+    r"|للملخص\s+التنفيذي|الملخص\s+التنفيذي|عينة\s+المراجعة)"
+)
+_COMPOUND_CALC_CUE_RE = re.compile(
+    r"(?:الفرق\s+بين|مجموع\s+كل|إجمالي\s+.+\s+و|نسبة\s+.+\s+إلى"
+    r"|ضريبة\s+(?:القيمة\s+المضافة\s*)?\d+(?:\.\d+)?\s*[%٪]\s+على)"
+)
+_DOC_TAX_ON_LABEL_RE = re.compile(
+    r"ضريبة\s+(?:القيمة\s+المضافة\s*)?(?P<rate>\d+(?:\.\d+)?)\s*[%٪]\s+على\s+(?:مبلغ\s+|قيمة\s+)?(?P<label>.+?)(?:\s+في\s+|\s+وفق|\s+بحسب|[؟?،]|(?<!\d)\.(?!\d)|$)"
+)
+_DIFF_BETWEEN_RE = re.compile(
+    r"الفرق\s+بين\s+(?P<a>.+?)\s+و\s*(?P<b>.+?)(?:\s+في\s+|\s+خلال\s+|\s+خالل\s+|\s+وفق|\s+بحسب|[؟?،]|(?<!\d)\.(?!\d)|$)"
+)
+_MODIFIER_PREFIX_RE = re.compile(
+    r"^(?:معدل\s+نمو|نسبة\s+نمو|معدل|نمو|نسبة|قيمة|مبلغ|سعر|إجمالي|اجمالي|ال)\s*"
+)
+
+
+def _has_explicit_calc(text: str) -> bool:
+    if _AR_CALC_BOUNDARY_RE.search(text):
+        return True
+    if _DOC_TAX_ON_LABEL_RE.search(text.translate(_DIGIT_ONLY_TRANS)):
+        return True
+    cleaned_hisab = _AR_HISAB_ACCOUNT_RE.sub(" ", text)
+    if _AR_HISAB_STANDALONE_RE.search(cleaned_hisab):
+        return True
+    return False
+
+
+def _has_summary_word(text: str) -> bool:
+    cleaned = _DOC_TITLE_SUMMARY_RE.sub(" ", text)
+    return any(w in cleaned for w in _SUMMARY_WORDS)
+
+
+def _has_doc_ref(text: str) -> bool:
+    return bool(_DOC_REF_CUE_RE.search(text))
+
+
+def _strip_modifier_prefix(label: str) -> str:
+    s = label.strip()
+    for _ in range(3):
+        nxt = _MODIFIER_PREFIX_RE.sub("", s).strip()
+        if nxt == s:
+            break
+        s = nxt
+    return s
+
+
+def _extract_prose_calc_expression(text: str, *, explicit_calc: bool) -> str | None:
+    """Extract binary arithmetic from explicit Arabic prose when two inline numbers are given."""
+    if not explicit_calc:
+        return None
+    norm = _normalize_calc_text(text, explicit_calc=True)
+    m_diff = _DIFF_BETWEEN_RE.search(norm)
+    if m_diff:
+        a_nums = re.findall(r"(?<![A-Za-z0-9_.])\d{1,3}(?:,\d{3})*(?:\.\d+)?|\d+(?:\.\d+)?", m_diff.group("a"))
+        b_nums = re.findall(r"(?<![A-Za-z0-9_.])\d{1,3}(?:,\d{3})*(?:\.\d+)?|\d+(?:\.\d+)?", m_diff.group("b"))
+        if len(a_nums) == 1 and len(b_nums) == 1:
+            a = a_nums[0].replace(",", "")
+            b = b_nums[0].replace(",", "")
+            return f"abs({a} - {b})"
+    if re.search(r"(?<![\u0621-\u064A])(?:[وف])?مجموع(?![\u0621-\u064A])", norm):
+        nums = re.findall(r"(?<![A-Za-z0-9_.])\d{1,3}(?:,\d{3})*(?:\.\d+)?|\d+(?:\.\d+)?", norm)
+        if 2 <= len(nums) <= 6:
+            return " + ".join(n.replace(",", "") for n in nums)
+    return None
+
+
+def format_calc_error_ar(exc: CalcError | str) -> str:
+    """Translate raw CalcError / Python SyntaxError strings into clear Arabic user messages."""
+    raw = str(exc or "").strip().casefold()
+    if "leading zeros" in raw or "octal" in raw:
+        return "صيغة الرقم غير صالحة للحساب (لا يُسمح بأصفار بادئة مثل 026). أدخل أرقاماً صحيحة أو صيغ سؤالك للنص البحثي."
+    if "division by zero" in raw:
+        return "لا يمكن القسمة على صفر."
+    if "exponent" in raw:
+        return "الأس المطلوب كبير جداً أو غير مدعوم."
+    if "magnitude" in raw or "too large" in raw:
+        return "القيمة الرقمية تتجاوز الحد الأقصى المسموح به للحساب."
+    if "too complex" in raw or "too long" in raw:
+        return "التعبير الحسابي معقّد أو طويل جداً."
+    if "empty" in raw:
+        return "التعبير الحسابي فارغ."
+    if "function not allowed" in raw or "node not allowed" in raw or "operator not allowed" in raw or "unsupported literal" in raw:
+        return "التعبير الحسابي يحتوي على عملية أو صيغة غير مسموح بها."
+    return "صيغة التعبير الحسابي غير صالحة. يرجى كتابة عملية رياضية واضحة بأرقام وعمليات (+ - * /)."
 
 
 def _normalize_calc_text(text: str, *, explicit_calc: bool) -> str:
@@ -136,6 +243,7 @@ def _normalize_calc_text(text: str, *, explicit_calc: bool) -> str:
     cleaned = _FISCAL_YEAR_CONTEXT_RE.sub(r"\1 ", cleaned)
     cleaned = _DOC_REF_SLASH_RE.sub(r"\1 ", cleaned)
     if not explicit_calc:
+        cleaned = _LEADING_ZERO_SLASH_RE.sub(" ", cleaned)
         cleaned = _FISCAL_YEAR_SLASH_RE.sub(" ", cleaned)
         cleaned = _YEAR_RANGE_DASH_RE.sub(" ", cleaned)
     return cleaned.replace("×", "*").replace("÷", "/")
@@ -157,6 +265,7 @@ class AgentPlan:
     planner_source: str = "deterministic"
     acl_authority: str = "deterministic_only"
     security_authority: str = "deterministic_only"
+    explicit_calc: bool = False
 
 
 def _matched_departments(text: str) -> tuple[str, ...]:
@@ -185,20 +294,29 @@ def deterministic_plan(message: str) -> AgentPlan:
         )
 
     is_money = any(w in text for w in _MONEY_WORDS)
-    explicit_calc = any(w in text for w in _CALC_WORDS)
+    explicit_calc = _has_explicit_calc(text)
     normalized_expr_text = _normalize_calc_text(text, explicit_calc=explicit_calc)
     has_expr_pattern = bool(re.search(r"\d\s*[+\-*/]\s*\d", normalized_expr_text))
     wants_calc = explicit_calc or has_expr_pattern
     is_contract = any(w in text for w in _CONTRACT_WORDS)
     is_compare = any(w in text for w in _POLICY_COMPARE_WORDS) and "الفرق الحسابي" not in text
     is_compliance = any(w in text for w in _COMPLIANCE_WORDS)
-    is_summary = any(w in text for w in _SUMMARY_WORDS)
+    is_summary = _has_summary_word(text)
+    has_doc_ref = _has_doc_ref(text)
+    has_compound_cue = bool(_COMPOUND_CALC_CUE_RE.search(text.translate(_DIGIT_ONLY_TRANS)))
     departments = _matched_departments(text)
     expr = _extract_expression(text, explicit_calc=explicit_calc) if (wants_calc or is_money) else None
+    if expr is None and explicit_calc:
+        expr = _extract_prose_calc_expression(text, explicit_calc=True)
 
+    needs_calc = bool(expr)
     if expr and (wants_calc or is_money):
         intent = MONEY if is_money else CALC
-        needs_retrieval = False
+        needs_retrieval = bool(explicit_calc and has_doc_ref)
+    elif wants_calc and not expr and not is_contract and (has_doc_ref or has_compound_cue):
+        intent = MONEY if is_money else CALC
+        needs_retrieval = True
+        needs_calc = True
     elif is_summary:
         intent = SUMMARY
         needs_retrieval = True
@@ -229,13 +347,14 @@ def deterministic_plan(message: str) -> AgentPlan:
     return AgentPlan(
         intent=intent,
         needs_retrieval=needs_retrieval,
-        needs_calc=bool(expr),
+        needs_calc=needs_calc,
         calc_expression=expr,
         task_profile="chat_reasoning" if intent in reasoning_intents else "chat_fast",
         departments=departments,
         planner_source="deterministic",
         acl_authority="deterministic_only",
         security_authority="deterministic_only",
+        explicit_calc=explicit_calc,
     )
 
 
@@ -306,6 +425,61 @@ def plan(
 
 
 _EXPR_RE = re.compile(r"[0-9][0-9\s,.*+/\-()%]*")
+
+
+def _find_unique_adjacent_number(label: str, snippets: Sequence[str], *, require_pct: bool | None = None) -> tuple[str, bool] | None:
+    """Resolve a single unambiguous numeric value adjacent to an Arabic label in retrieved text."""
+    from rag.arabic_normalize import normalize_arabic
+
+    core = _strip_modifier_prefix(label)
+    target_norm = normalize_arabic(core)
+    if len(target_norm) < 3:
+        return None
+    target_tokens = [t for t in target_norm.split() if len(t) >= 2]
+    if not target_tokens:
+        return None
+    pattern = re.compile(r"\s+".join(re.escape(t) for t in target_tokens))
+    num_re = re.compile(r"(?<!\d)(\d{1,3}(?:,\d{3})*(?:\.\d+)?|\d+(?:\.\d+)?)\s*([%٪])?")
+
+    values: set[tuple[str, bool]] = set()
+    for snip in snippets:
+        norm_snip = normalize_arabic(snip)
+        for m in pattern.finditer(norm_snip):
+            tail = norm_snip[m.end():m.end() + 40]
+            nm = num_re.search(tail)
+            if not nm:
+                continue
+            val = nm.group(1).replace(",", "")
+            is_pct = bool(nm.group(2))
+            if require_pct is not None and is_pct != require_pct:
+                continue
+            values.add((val, is_pct))
+    if len(values) != 1:
+        return None
+    return next(iter(values))
+
+
+def _bind_doc_calc_expression(message: str, hits: Sequence[Any]) -> str | None:
+    """Conservatively bind document values to explicit Arabic calc requests without guessing."""
+    snippets = [getattr(h, "snippet", "") or "" for h in hits if getattr(h, "snippet", "")]
+    if not snippets:
+        return None
+    norm_msg = message.translate(_DIGIT_ONLY_TRANS)
+
+    m_diff = _DIFF_BETWEEN_RE.search(norm_msg)
+    if m_diff:
+        a = _find_unique_adjacent_number(m_diff.group("a"), snippets)
+        b = _find_unique_adjacent_number(m_diff.group("b"), snippets)
+        if a is not None and b is not None and a[1] == b[1]:
+            return f"abs({a[0]} - {b[0]})"
+
+    m_tax = _DOC_TAX_ON_LABEL_RE.search(norm_msg)
+    if m_tax:
+        rate = m_tax.group("rate").replace(",", "")
+        amount = _find_unique_adjacent_number(m_tax.group("label"), snippets, require_pct=False)
+        if amount is not None:
+            return f"({amount[0]}) * ({rate} / 100)"
+    return None
 
 
 def _extract_expression(text: str, *, explicit_calc: bool = False) -> str | None:
@@ -440,11 +614,10 @@ class SovereignAgent:
             })
             return
 
-        hits: list[Any] = []
-        if p.needs_retrieval and self.retriever is not None:
-            yield AgentEvent("tool_call", {"tool": "retrieval", "query": message, "top_k": top_k})
+        def _run_retrieval() -> tuple[list[Any], list[AgentEvent]]:
+            evs: list[AgentEvent] = [AgentEvent("tool_call", {"tool": "retrieval", "query": message, "top_k": top_k})]
             try:
-                hits = list(self.retriever.search(message, ctx=ctx, policies=policies, top_k=top_k))
+                found = list(self.retriever.search(message, ctx=ctx, policies=policies, top_k=top_k))  # type: ignore[union-attr]
             except Exception as exc:  # noqa: BLE001 - يسجل ثم يفشل الطلب صراحة
                 model_name = getattr(getattr(self.retriever, "embedder", None), "model_id", None)
                 self._audit(tenant_id, "chat.retrieval_failed", {
@@ -453,12 +626,12 @@ class SovereignAgent:
                     "policy_applied": "pre_retrieval_acl", "model_name": model_name,
                     "requested_tier": requested_tier,
                 }, model_name=model_name, sovereignty_tier=requested_tier)
-                yield AgentEvent("error", {"code": "RETRIEVAL_FAILED",
-                                            "message": "تعذّر الوصول إلى المستندات الآن. حاول لاحقاً."})
-                return
-            yield AgentEvent("tool_result", {"tool": "retrieval", "count": len(hits)})
-            for i, h in enumerate(hits, start=1):
-                yield AgentEvent("citation", {
+                evs.append(AgentEvent("error", {"code": "RETRIEVAL_FAILED",
+                                                "message": "تعذّر الوصول إلى المستندات الآن. حاول لاحقاً."}))
+                return [], evs
+            evs.append(AgentEvent("tool_result", {"tool": "retrieval", "count": len(found)}))
+            for i, h in enumerate(found, start=1):
+                evs.append(AgentEvent("citation", {
                     "index": i,
                     "document_id": getattr(h, "document_id", None),
                     "filename": getattr(h, "filename", None),
@@ -466,28 +639,60 @@ class SovereignAgent:
                     "snippet": getattr(h, "snippet", ""),
                     "acl_tags": list(getattr(h, "acl_tags", ()) or ()),
                     "score": round(float(getattr(h, "score", 0.0)), 4),
-                })
+                }))
+            return found, evs
+
+        hits: list[Any] = []
+        retrieval_done = False
+        if p.needs_retrieval and self.retriever is not None:
+            retrieval_done = True
+            hits, rev_events = _run_retrieval()
+            for ev in rev_events:
+                yield ev
+            if rev_events and rev_events[-1].type == "error":
+                return
+
+        calc_expr = p.calc_expression
+        if p.needs_calc and not calc_expr and hits:
+            calc_expr = _bind_doc_calc_expression(message, hits)
 
         tool_value: str | None = None
-        if p.needs_calc and p.calc_expression:
-            yield AgentEvent("tool_call", {"tool": "calc", "expression": p.calc_expression})
+        fallback_retrieval_needed = False
+        if p.needs_calc and calc_expr:
+            yield AgentEvent("tool_call", {"tool": "calc", "expression": calc_expr})
             try:
-                result = calculate(p.calc_expression)
+                result = calculate(calc_expr)
                 tool_value = result.value
                 yield AgentEvent("tool_result", {"tool": "calc", "value": result.value,
                                                  "engine": result.engine, "elapsed_ms": result.elapsed_ms})
             except CalcError as exc:
-                yield AgentEvent("tool_result", {"tool": "calc", "error": str(exc)})
-                self._audit(tenant_id, "chat.calc_failed", {
-                    "intent": p.intent, "reason_code": "CALC_REJECTED",
-                    "reason": str(exc), "policy_applied": "decimal_ast_calculator",
-                })
-                yield AgentEvent("error", {
-                    "code": "CALC_REJECTED", "message": f"رُفض التعبير الحسابي: {exc}",
-                })
+                safe_msg = format_calc_error_ar(exc)
+                if not p.explicit_calc and self.retriever is not None:
+                    self._audit(tenant_id, "chat.calc_skipped_fallback_rag", {
+                        "intent": p.intent, "reason_code": "CALC_FALLBACK_RAG",
+                        "reason": str(exc), "policy_applied": "decimal_ast_calculator",
+                    })
+                    fallback_retrieval_needed = not retrieval_done
+                else:
+                    yield AgentEvent("tool_result", {"tool": "calc", "error": safe_msg})
+                    self._audit(tenant_id, "chat.calc_failed", {
+                        "intent": p.intent, "reason_code": "CALC_REJECTED",
+                        "reason": str(exc), "policy_applied": "decimal_ast_calculator",
+                    })
+                    yield AgentEvent("error", {
+                        "code": "CALC_REJECTED", "message": safe_msg,
+                    })
+                    return
+
+        if fallback_retrieval_needed and self.retriever is not None:
+            retrieval_done = True
+            hits, rev_events = _run_retrieval()
+            for ev in rev_events:
+                yield ev
+            if rev_events and rev_events[-1].type == "error":
                 return
 
-        if p.needs_retrieval and not hits:
+        if (p.needs_retrieval or fallback_retrieval_needed) and not hits:
             reason = "لم تُرجع فلاتر ACL السابقة للاسترجاع أي مستند صالح لهذا المستخدم"
             self._audit(tenant_id, "chat.no_context.pre_retrieval_acl", {
                 "intent": p.intent, "reason_code": "NO_CONTEXT", "reason": reason,

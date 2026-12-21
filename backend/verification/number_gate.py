@@ -35,10 +35,13 @@ _UNIT_STARTS = (
     "ج.م", "ج. م", "ج م", "جنيه", "جنيهاً", "جنيهات",
     "EGP", "ريال", "SAR", "دولار", "USD", "يورو", "EUR",
 )
-_SIGN_CHARS = frozenset("+-")
+_SIGN_CHARS = frozenset("+-\u2212\ufe63\uff0d")
 _TRAILING_PUNCT = frozenset(".,،؛:!?()»«\"'")
-_MAX_BRACKET_BUFFER = 16
+_MAX_BRACKET_BUFFER = 32
 _MAX_UNIT_LOOKAHEAD = 14
+_LINE_MARKER_PREFIX_RE = re.compile(r"^[ \t]*(?:#{1,6}(?:[ \t]+\*{0,2})?|\*{0,2})$")
+_PLAIN_LINE_PREFIX_RE = re.compile(r"^[ \t]*(?:#{1,6}[ \t]+)?$")
+_BOLD_LINE_PREFIX_RE = re.compile(r"^[ \t]*(?:#{1,6}[ \t]+)?\*\*$")
 
 
 class StreamNumberViolation(RuntimeError):
@@ -70,8 +73,7 @@ class NumberGateStream:
         self._allowed_versions: set[str] = self.verifier.allowed_versions([*tool_list, *chunk_list])
         self._buf = ""
         self._mode: str | None = None   # None | "num" | "num_space" | "ord_after_paren" | "ord_after_bold" | "bracket" | "sign"
-        self._at_line_start = True
-        self._line_start_stars = 0
+        self._line_prefix: str | None = ""
         self._bold_close_stars = 0
         self._prev_tail = ""
         self._emitted_parts: list[str] = []
@@ -93,7 +95,7 @@ class NumberGateStream:
                 if ch == "[":
                     self._mode = "bracket"
                     self._buf = ch
-                elif ch in _SIGN_CHARS and (not self._prev_tail or self._prev_tail[-1] in " \t\n(«\"'"):
+                elif ch in _SIGN_CHARS and (not self._prev_tail or self._prev_tail[-1] in " \t\n(«\"':،,|"):
                     self._mode = "sign"
                     self._buf = ch
                 elif ch in _DIGIT_CHARS:
@@ -131,13 +133,20 @@ class NumberGateStream:
                     self._buf = ""
                     self._mode = None
             elif self._mode == "num":
-                if ch == ")" and self._at_line_start:
+                if ch == ")" and self._line_prefix is not None:
                     norm_cur = self.verifier.normalize_digits(self._buf)
                     if re.fullmatch(r"\d{1,2}", norm_cur) and Decimal(norm_cur) < 20:
-                        self._buf += ch
-                        self._mode = "ord_after_paren"
-                        i += 1
-                        continue
+                        if self._is_plain_line_prefix():
+                            self._buf += ch
+                            self._mode = "ord_after_paren"
+                            i += 1
+                            continue
+                        if self._is_bold_line_prefix():
+                            self._buf += ch
+                            self._bold_close_stars = 0
+                            self._mode = "ord_after_bold"
+                            i += 1
+                            continue
                 if ch in _NUM_CONT_CHARS:
                     self._buf += ch
                     i += 1
@@ -151,7 +160,7 @@ class NumberGateStream:
                     self._mode = None
                     self._emit(ch, out)
                     i += 1
-                elif ch == "*" and self._at_line_start and self._line_start_stars == 2:
+                elif ch == "*" and self._is_bold_line_prefix():
                     norm_cur = self.verifier.normalize_digits(self._buf)
                     if re.fullmatch(r"\d{1,2}[.)\-،]", norm_cur) and Decimal(norm_cur[:-1]) < 20:
                         self._buf += ch
@@ -276,6 +285,12 @@ class NumberGateStream:
         return "".join(out)
 
     # ------------------------------------------------------------ internals
+    def _is_plain_line_prefix(self) -> bool:
+        return self._line_prefix is not None and bool(_PLAIN_LINE_PREFIX_RE.fullmatch(self._line_prefix))
+
+    def _is_bold_line_prefix(self) -> bool:
+        return self._line_prefix is not None and bool(_BOLD_LINE_PREFIX_RE.fullmatch(self._line_prefix))
+
     def _emit(self, text: str, out: list[str]) -> None:
         if not text:
             return
@@ -284,21 +299,16 @@ class NumberGateStream:
         self._prev_tail = (self._prev_tail + text)[-24:]
         if "\n" in text:
             after_nl = text.rsplit("\n", 1)[-1]
-            self._at_line_start = not after_nl.strip()
-            self._line_start_stars = 0
-            if self._at_line_start and after_nl.lstrip(" \t") and set(after_nl.lstrip(" \t")) == {"*"}:
-                pass
-        elif self._at_line_start and text and set(text) == {"*"} and self._line_start_stars + len(text) <= 2:
-            self._line_start_stars += len(text)
-        elif text.strip():
-            self._at_line_start = False
-            self._line_start_stars = 0
+            self._line_prefix = after_nl if _LINE_MARKER_PREFIX_RE.fullmatch(after_nl) else None
+        elif self._line_prefix is not None:
+            candidate = self._line_prefix + text
+            self._line_prefix = candidate if _LINE_MARKER_PREFIX_RE.fullmatch(candidate) else None
 
     def _verify_and_emit(self, raw_span: str, out: list[str], *, followed_by_ws: bool = False) -> None:
         # Preserve trailing sentence punctuation outside numeric verification.
         norm_raw = self.verifier.normalize_digits(raw_span)
-        # Structural line-start list marker: "1. " / "٢. " / "3) " / "4- " (< 20).
-        if (self._at_line_start
+        # Structural line-start list/heading marker: "1. " / "  8. " / "## 1. " / "### 3) " / "٨. " (< 20).
+        if (self._is_plain_line_prefix()
                 and followed_by_ws
                 and re.fullmatch(r"\d{1,2}[.)\-،]", norm_raw)
                 and Decimal(norm_raw[:-1]) < 20):
@@ -307,7 +317,8 @@ class NumberGateStream:
 
         prefix_lead = ""
         body = raw_span
-        if body and body[0] in _SIGN_CHARS:
+        # Preserve leading minus signs inside body so NumericVerifier catches sign flips (-4.9 != 4.9).
+        if body and body[0] == "+":
             prefix_lead = body[0]
             body = body[1:]
 

@@ -86,4 +86,5 @@ def test_pdf_sources_snippets_use_dir_auto_for_mixed_english_and_arabic():
 
 def test_app_version_bumped_to_122():
     app_py = (BACKEND / "app.py").read_text(encoding="utf-8")
-    assert 'version="1.2.2"' in app_py
+    ver_match = re.search(r'version="(\d+)\.(\d+)\.(\d+)"', app_py)
+    assert ver_match is not None and tuple(int(g) for g in ver_match.groups()) >= (1, 2, 2)

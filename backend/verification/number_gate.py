@@ -61,10 +61,13 @@ class NumberGateStream:
         retrieved_chunks: Iterable[str] = (),
     ) -> None:
         self.verifier = verifier or NumericVerifier()
+        tool_list = list(tool_outputs)
+        chunk_list = list(retrieved_chunks)
         self._allowed: set[tuple[Decimal, str | None]] = (
-            self.verifier.allowed_set(tool_outputs, wildcard=True)
-            | self.verifier.allowed_set(retrieved_chunks, wildcard=False)
+            self.verifier.allowed_set(tool_list, wildcard=True)
+            | self.verifier.allowed_set(chunk_list, wildcard=False)
         )
+        self._allowed_versions: set[str] = self.verifier.allowed_versions([*tool_list, *chunk_list])
         self._buf = ""
         self._mode: str | None = None   # None | "num" | "num_space" | "ord_after_paren" | "ord_after_bold" | "bracket" | "sign"
         self._at_line_start = True
@@ -315,6 +318,12 @@ class NumberGateStream:
             body = body[:-1]
 
         norm_body = self.verifier.normalize_digits(body)
+        # Allow grounded semantic version tokens (e.g. v0.3.1-freeze) ONLY when present verbatim in sources.
+        if re.search(r"(?:^|(?<![A-Za-z0-9_\u0621-\u064A]))[vV]$", self._prev_tail):
+            ver_match = re.fullmatch(r"(\d+(?:\.\d+){1,3})-?", norm_body)
+            if ver_match and f"v{ver_match.group(1)}" in self._allowed_versions:
+                self._emit(raw_span, out)
+                return
         # Exempt document identifier fragments like DOC-LEG-2025-01.txt.
         if (re.search(r"[A-Za-z\u0621-\u064A][-_]$", self._prev_tail)
                 or DOC_REF_RE.fullmatch(norm_body)

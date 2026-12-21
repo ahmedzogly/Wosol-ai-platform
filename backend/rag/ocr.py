@@ -18,6 +18,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import time
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
@@ -26,7 +27,7 @@ import httpx
 DEFAULT_MIN_CONFIDENCE = float(os.getenv("OCR_MIN_CONFIDENCE", "0.75"))
 DEFAULT_OCR_MAX_PAGES = 20
 DEFAULT_OCR_PAGE_TIMEOUT_S = 30.0
-DEFAULT_PDF_RASTER_DPI = 180
+DEFAULT_PDF_RASTER_DPI = 220
 _MAX_IMAGE_PIXELS = 40_000_000
 _MAX_PREPROC_SIDE = 2600
 _UPSCALE_MIN_HEIGHT = 180
@@ -229,8 +230,71 @@ def confidence_warning(confidence: float, threshold: float, *, engine: str, page
 
 
 _BIDI_CTRL_RE = re.compile(r"[\u200e\u200f\u202a-\u202e\u2066-\u2069]")
-_NUM_CHARS_RE = re.compile(r"^[0-9][0-9.,%:/+\-]*$")
-_MAX_NUMERIC_REPAIRS = 12
+_NUM_CHARS_RE = re.compile(r"^[()~+\-]*[0-9][0-9.,%~:/+\-()]*$")
+_PERCENT_SUSPECT_RE = re.compile(
+    r"^(?:[()~+\-]*\d+(?:[.,]\d+)?(?:96|90|99|9)|(?:96|90|99)\d+(?:[.,]\d+)?)[()~+\-.,]*$"
+)
+_LATIN_NOISE_RE = re.compile(r"^[A-Za-z]{1,5}[,;!:.\u060c\u061b]*$")
+_UPPER_ACRONYM_RE = re.compile(r"^[A-Z]{3,6}[,;!:.\u060c\u061b]*$")
+_SHORT_TECH_ACRONYMS = frozenset({
+    "AI", "ML", "BI", "IT", "HR", "FY", "ID", "UI", "UX", "DB", "OS", "IP", "QA", "OK", "EU", "UK", "US",
+})
+_HAS_ARABIC_RE = re.compile(r"[\u0621-\u064A]")
+_HAS_LATIN_RE = re.compile(r"[A-Za-z]")
+_MAX_NUMERIC_REPAIRS = 24
+_NOISE_LATIN_MAX_CONF = 65.0
+
+
+def _is_numeric_repair_suspect(word: dict[str, Any]) -> bool:
+    """كشف الصناديق الرقمية المبتلعة أو علامات % التي يلتبس بها ara+eng كـ 9/90/96/99."""
+    txt = str(word.get("text") or "").strip()
+    if not txt:
+        return False
+    width = int(word.get("width") or 0)
+    height = int(word.get("height") or 0)
+    if (
+        len(txt) <= 2
+        and all(ch in "0123456789.,%-+/:" for ch in txt)
+        and width >= 40
+        and height >= 10
+        and (width / max(height, 1)) >= 1.5
+    ):
+        return True
+    if any(ch.isdigit() for ch in txt) and _PERCENT_SUSPECT_RE.match(txt) and height >= 10:
+        return True
+    return False
+
+
+def _clean_arabic_ocr_noise_words(line_words: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """إزالة الشوائب اللاتينية المعزولة منخفضة الثقة وسط سطور عربية مع الحفاظ على الاختصارات الحقيقية."""
+    if len(line_words) < 3:
+        return line_words
+    ar_words = sum(1 for w in line_words if _HAS_ARABIC_RE.search(str(w.get("text") or "")))
+    ar_chars = sum(len(_HAS_ARABIC_RE.findall(str(w.get("text") or ""))) for w in line_words)
+    en_chars = sum(len(_HAS_LATIN_RE.findall(str(w.get("text") or ""))) for w in line_words)
+    if ar_words < 2 or ar_chars < en_chars:
+        return line_words
+
+    cleaned: list[dict[str, Any]] = []
+    n = len(line_words)
+    for i, w in enumerate(line_words):
+        txt = str(w.get("text") or "").strip()
+        bare = txt.rstrip(",;!:.\u060c\u061b")
+        conf = float(w.get("conf", 100.0))
+        if (
+            0.0 <= conf < _NOISE_LATIN_MAX_CONF
+            and _LATIN_NOISE_RE.match(txt)
+            and not _UPPER_ACRONYM_RE.match(txt)
+            and bare not in _SHORT_TECH_ACRONYMS
+        ):
+            left_txt = str(line_words[i - 1].get("text") or "") if i > 0 else ""
+            right_txt = str(line_words[i + 1].get("text") or "") if i + 1 < n else ""
+            left_en = bool(_HAS_LATIN_RE.search(left_txt)) and not bool(_HAS_ARABIC_RE.search(left_txt))
+            right_en = bool(_HAS_LATIN_RE.search(right_txt)) and not bool(_HAS_ARABIC_RE.search(right_txt))
+            if not (left_en and right_en):
+                continue
+        cleaned.append(w)
+    return cleaned
 
 
 def _strip_bidi_ctrl(text: str) -> str:
@@ -293,8 +357,8 @@ def _parse_tesseract_tsv(
 
 
 def _rebuild_tsv_text(tsv_text: str, words: list[dict[str, Any]]) -> str:
-    """إعادة بناء النص من ترتيب أسطر TSV بعد تصحيح الرموز الرقمية المضغوطة."""
-    lines_map: dict[tuple[str, str, str], list[str]] = {}
+    """إعادة بناء النص من ترتيب أسطر TSV بعد تصحيح الرموز الرقمية وتنظيف الشوائب اللاتينية."""
+    lines_map: dict[tuple[str, str, str], list[dict[str, Any]]] = {}
     order: list[tuple[str, str, str]] = []
     idx = 0
     for row_idx, line in enumerate(tsv_text.splitlines()):
@@ -310,9 +374,17 @@ def _rebuild_tsv_text(tsv_text: str, words: list[dict[str, Any]]) -> str:
         if key not in lines_map:
             lines_map[key] = []
             order.append(key)
-        lines_map[key].append(words[idx]["text"] if idx < len(words) else word)
+        if idx < len(words):
+            lines_map[key].append(words[idx])
+        else:
+            lines_map[key].append({"text": word, "conf": 100.0})
         idx += 1
-    return "\n".join(" ".join(lines_map[k]) for k in order).strip()
+    out_lines: list[str] = []
+    for k in order:
+        cleaned = _clean_arabic_ocr_noise_words(lines_map[k])
+        if cleaned:
+            out_lines.append(" ".join(str(w["text"]) for w in cleaned))
+    return "\n".join(out_lines).strip()
 
 
 class LocalTesseractOCRBackend:
@@ -368,21 +440,16 @@ class LocalTesseractOCRBackend:
         png_path: str,
         tsv_text: str,
         words: list[dict[str, Any]],
+        *,
+        deadline: float | None = None,
     ) -> str | None:
-        """يُصحّح الأرقام العريضة التي قد يبتلعها نموذج ara+eng كحرف مفرد (مثل 48,500 → 0)."""
+        """يُصحّح الأرقام المبتلعة وعلامات % الملتبسة (9/90/96/99) بإعادة قراءة الصندوق بـ -l eng."""
         if "ara" not in self.lang or "eng" not in self.lang:
             return None
         exe = shutil.which("tesseract")
         if not exe:
             return None
-        suspects = [
-            w for w in words
-            if len(w["text"]) <= 2
-            and all(ch in "0123456789.,%-+/:" for ch in w["text"])
-            and w["width"] >= 40
-            and w["height"] >= 10
-            and (w["width"] / max(w["height"], 1)) >= 1.5
-        ]
+        suspects = [w for w in words if _is_numeric_repair_suspect(w)]
         if not suspects:
             return None
         from PIL import Image
@@ -392,39 +459,57 @@ class LocalTesseractOCRBackend:
         with Image.open(png_path) as im:
             iw, ih = im.size
             for w in suspects[:_MAX_NUMERIC_REPAIRS]:
-                pad = max(8, w["height"] // 3)
+                if deadline is not None:
+                    remaining = deadline - time.monotonic()
+                    if remaining < 1.0:
+                        break
+                else:
+                    remaining = min(self.timeout, 6.0)
+                pad_x = max(10, w["height"] // 2)
+                pad_y = max(8, w["height"] // 3)
                 box = (
-                    max(0, w["left"] - pad),
-                    max(0, w["top"] - pad),
-                    min(iw, w["left"] + w["width"] + pad),
-                    min(ih, w["top"] + w["height"] + pad),
+                    max(0, w["left"] - pad_x),
+                    max(0, w["top"] - pad_y),
+                    min(iw, w["left"] + w["width"] + pad_x),
+                    min(ih, w["top"] + w["height"] + pad_y),
                 )
                 crop_path = ""
                 try:
+                    crop = im.crop(box)
+                    if w["height"] < 40 and crop.width > 0 and crop.height > 0:
+                        crop = crop.resize((crop.width * 2, crop.height * 2), Image.Resampling.LANCZOS)
                     with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as tf:
                         crop_path = tf.name
-                    im.crop(box).save(crop_path, format="PNG")
+                    crop.save(crop_path, format="PNG")
                     proc = subprocess.run(
                         [
                             exe, crop_path, "stdout",
                             "-l", "eng", "--oem", "1", "--psm", "7",
-                            "-c", "tessedit_char_whitelist=0123456789.,%-+/:",
+                            "-c", "tessedit_char_whitelist=0123456789.,%~-+/:()",
+                            "-c", "load_system_dawg=0",
                         ],
                         capture_output=True,
                         text=True,
                         encoding="utf-8",
                         errors="replace",
                         env=env,
-                        timeout=min(self.timeout, 10.0),
+                        timeout=min(remaining, 6.0),
                         check=False,
                     )
                     candidate = _strip_bidi_ctrl(proc.stdout or "").strip()
-                    if (
+                    orig = str(w["text"])
+                    is_valid = (
                         proc.returncode == 0
-                        and len(candidate) > len(w["text"])
-                        and _NUM_CHARS_RE.match(candidate)
+                        and bool(candidate)
+                        and bool(_NUM_CHARS_RE.match(candidate))
                         and any(ch.isdigit() for ch in candidate)
-                    ):
+                    )
+                    swallowed_gain = len(orig) <= 2 and len(candidate) > len(orig)
+                    percent_gain = "%" in candidate and "%" not in orig
+                    if is_valid and (swallowed_gain or percent_gain):
+                        # Preserve clean leading sign/paren only if eng dropped it while recovering '%'.
+                        if percent_gain and orig.startswith("-") and not candidate.startswith("-") and not candidate.endswith("-"):
+                            candidate = "-" + candidate
                         w["text"] = candidate
                         changed = True
                 except Exception:  # noqa: BLE001
@@ -442,6 +527,8 @@ class LocalTesseractOCRBackend:
         if not exe:
             raise OCRUnavailable("محرك Tesseract غير متاح في هذه البيئة.", code="OCR_TESSERACT_MISSING")
         env = {**os.environ, "OMP_THREAD_LIMIT": str(self.omp_threads)}
+        started = time.monotonic()
+        deadline = started + max(1.0, self.timeout - 1.5)
         try:
             proc = subprocess.run(
                 [exe, png_path, "stdout", "-l", self.lang, "--oem", "1", "--psm", str(psm), "tsv"],
@@ -464,9 +551,8 @@ class LocalTesseractOCRBackend:
         tsv_out = proc.stdout or ""
         text, conf, words = _parse_tesseract_tsv(tsv_out)
         if text:
-            repaired = self._repair_swallowed_numbers(png_path, tsv_out, words)
-            if repaired:
-                text = repaired
+            self._repair_swallowed_numbers(png_path, tsv_out, words, deadline=deadline)
+            text = _rebuild_tsv_text(tsv_out, words)
         return text, conf
 
     def image_to_text(

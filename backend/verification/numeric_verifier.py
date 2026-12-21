@@ -47,6 +47,7 @@ DOC_REF_RE = re.compile(
     r"\b[A-Za-z\u0621-\u064A]{2,}[-_][A-Za-z0-9\u0621-\u064A]+(?:[-_][A-Za-z0-9\u0621-\u064A]+)+"
     r"|\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b"
     r"|\.[A-Za-z]{2,5}\b", re.UNICODE)
+SEMVER_RE = re.compile(r"(?<![A-Za-z0-9_])([vV]\d+(?:\.\d+){1,3})(?:-[A-Za-z0-9._-]+)?")
 ARTICLE_RE = re.compile(r"(?:المادة|البند|الفقرة|مادة|بند)\s*[\(\[]?\s*(\d{1,4})")
 DATE_RE = re.compile(r"\d{1,4}[/\-.]\d{1,2}[/\-.]\d{4}|\d{4}[/\-.]\d{1,2}[/\-.]\d{1,2}")
 TIME_RE = re.compile(r"\b\d{1,2}:\d{2}\b")
@@ -149,21 +150,48 @@ class NumericVerifier:
                 allowed.add((tok.value, None if wildcard else tok.unit))
         return allowed
 
+    def allowed_versions(self, sources: Iterable[str]) -> set[str]:
+        """يستخرج أرقام الإصدارات المصرّح بها حرفياً (مثل v0.3.1 من V0.3.1-freeze)."""
+        versions: set[str] = set()
+        for src in sources:
+            if not src:
+                continue
+            norm = self.normalize_digits(src)
+            for m in SEMVER_RE.finditer(norm):
+                versions.add(m.group(1).casefold())
+        return versions
+
     # ------------------------------------------------------------ checking
     def verify(self, answer: str, *, tool_outputs: Iterable[str] = (),
                retrieved_chunks: Iterable[str] = (), question: str = "") -> VerificationResult:
-        allowed = self.allowed_set(tool_outputs, wildcard=True) \
-            | self.allowed_set(retrieved_chunks, wildcard=False)
-        tokens = self.extract(answer)
+        tool_list = list(tool_outputs)
+        chunk_list = list(retrieved_chunks)
+        allowed = self.allowed_set(tool_list, wildcard=True) \
+            | self.allowed_set(chunk_list, wildcard=False)
+        allowed_vers = self.allowed_versions([*tool_list, *chunk_list])
+
+        norm_answer = self.normalize_digits(answer)
+        violations: list[NumericToken] = []
+        masked_chars = list(norm_answer)
+        for m in SEMVER_RE.finditer(norm_answer):
+            base_ver = m.group(1).casefold()
+            if base_ver in allowed_vers:
+                for i in range(m.start(), m.end()):
+                    masked_chars[i] = " "
+            else:
+                ver_digits = m.group(1)[1:]
+                ver_val = _to_decimal(".".join(ver_digits.split(".")[:2])) or Decimal(0)
+                violations.append(NumericToken(
+                    raw=m.group(0), value=ver_val, unit=None, start=m.start(), end=m.end()
+                ))
+        tokens = self.extract("".join(masked_chars))
 
         # الترقيم البنيوي: أرقام أول السطر (1. 2) 3-) تُعدّ شكلية وليست ادعاءات
         structural = set()
-        norm_answer = self.normalize_digits(answer)
         for m in ORDINAL_LINE_RE.finditer(norm_answer):
             structural.add(Decimal(m.group(1)))
         # أرقام المواد المذكورة في المستند مسندة أصلاً (تدخل ضمن allowed عبر chunks)
 
-        violations: list[NumericToken] = []
         exempt: list[str] = []
         for tok in tokens:
             if self._is_allowed(tok.value, tok.unit, allowed):

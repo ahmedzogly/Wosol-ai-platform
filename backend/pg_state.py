@@ -395,7 +395,7 @@ def _parse_any(data: bytes, filename: str, mime: str, *, ocr=None, tenant_id: st
             raise IngestRejected(f"تعذّر قراءة PDF: {type(exc).__name__}") from exc
         return TextPdfParser(ocr=ocr).parse(data, filename, mime, tenant_id=tenant_id)
 
-    out = extract(data, filename, mime_type=mime)
+    out = extract(data, filename, mime_type=mime, ocr=ocr, tenant_id=tenant_id)
     return extracted_to_parsed(out, mime_type=mime)
 
 

@@ -16,8 +16,11 @@ PDF نصي، DOCX، XLSX، XLS، CSV، TSV، TXT، MD.
 from __future__ import annotations
 
 import csv
+import hashlib
 import io
+import posixpath
 import re
+import xml.etree.ElementTree as ET
 import zipfile
 from dataclasses import dataclass, field
 from typing import Any
@@ -117,10 +120,170 @@ class ExtractedFile:
     warnings: list[str] = field(default_factory=list)
     units: list[dict[str, object]] = field(default_factory=list)
     encoding: str | None = None
+    ocr_used: bool = False
+    ocr_confidence: float | None = None
+    ocr_engine: str | None = None
 
     @property
     def chars(self) -> int:
         return len(self.text)
+
+
+_MAX_EMBEDDED_IMAGE_BYTES = 15 * 1024 * 1024
+
+
+def _ocr_is_ready(ocr: Any, tenant_id: str | None) -> bool:
+    if ocr is None:
+        return False
+    checker = getattr(ocr, "available_for", None)
+    if callable(checker):
+        return bool(checker(tenant_id))
+    return bool(getattr(ocr, "available", False))
+
+
+def _run_embedded_image_ocr(
+    image_bytes: bytes,
+    *,
+    ocr: Any,
+    tenant_id: str | None,
+    filename: str,
+    context_label: str,
+    image_name: str = "",
+) -> tuple[str, float | None, str | None, list[str], bool]:
+    """يمرّر صورة مضمّنة لمحرك الـ OCR (إن كانت ذات محتوى). يعيد (نص، ثقة، محرك، تحذيرات، استُخدم_OCR)."""
+    from .ocr import DEFAULT_MIN_CONFIDENCE, OCRResult, OCRUnavailable, confidence_warning, detect_image_mime, is_substantive_image
+
+    if not image_bytes or len(image_bytes) > _MAX_EMBEDDED_IMAGE_BYTES:
+        return "", None, None, [], False
+    if not _ocr_is_ready(ocr, tenant_id):
+        return "", None, None, [], False
+    if not is_substantive_image(image_bytes):
+        return "", None, None, [], False
+
+    mime_type = detect_image_mime(image_bytes, image_name)
+    try:
+        try:
+            raw_ocr = ocr.image_to_text(
+                image_bytes, tenant_id=tenant_id, filename=filename, mime_type=mime_type
+            )
+        except TypeError:
+            try:
+                raw_ocr = ocr.image_to_text(image_bytes, tenant_id=tenant_id, filename=filename)
+            except TypeError:
+                raw_ocr = ocr.image_to_text(image_bytes)
+    except (OCRUnavailable, Exception) as exc:  # noqa: BLE001
+        return "", None, None, [f"{context_label}: تعذّر OCR للصورة المضمّنة ({type(exc).__name__})."], False
+
+    warnings: list[str] = []
+    if isinstance(raw_ocr, OCRResult):
+        text = raw_ocr.text.strip()
+        conf = float(raw_ocr.confidence)
+        engine = str(raw_ocr.engine or getattr(ocr, "name", "ocr"))
+        for w in raw_ocr.warnings:
+            warnings.append(w if w.startswith(f"{context_label}:") else f"{context_label}: {w}")
+    else:
+        raw_text, raw_conf = raw_ocr
+        text = str(raw_text or "").strip()
+        conf = float(raw_conf or 0.0)
+        engine = str(getattr(ocr, "name", getattr(ocr, "engine", "ocr")))
+        threshold = float(getattr(ocr, "min_confidence", DEFAULT_MIN_CONFIDENCE))
+        warn = confidence_warning(conf, threshold, engine=engine)
+        if warn:
+            warnings.append(f"{context_label}: {warn}")
+
+    if not text:
+        return "", conf, engine, warnings, False
+    return text, conf, engine, warnings, True
+
+
+def _resolve_zip_rel_target(base_part: str, target: str) -> str | None:
+    if not target or target.startswith(("http://", "https://", "mailto:", "file:")):
+        return None
+    if target.startswith("/"):
+        norm = posixpath.normpath(target.lstrip("/"))
+    else:
+        norm = posixpath.normpath(posixpath.join(posixpath.dirname(base_part), target))
+    if norm.startswith("..") or "/../" in norm:
+        return None
+    return norm
+
+
+def _rels_path_for(part_path: str) -> str:
+    d, base = posixpath.split(part_path)
+    return posixpath.join(d, "_rels", f"{base}.rels") if d else f"_rels/{base}.rels"
+
+
+def _parse_rels(zf: zipfile.ZipFile, rels_path: str) -> dict[str, tuple[str, str]]:
+    """يعيد {rId: (rel_type_suffix, target)} من ملف .rels إن وُجد."""
+    if rels_path not in zf.namelist():
+        return {}
+    try:
+        root = ET.fromstring(zf.read(rels_path))
+    except ET.ParseError:
+        return {}
+    out: dict[str, tuple[str, str]] = {}
+    for elem in root:
+        if not elem.tag.endswith("Relationship"):
+            continue
+        rid = elem.attrib.get("Id", "")
+        rtype = elem.attrib.get("Type", "")
+        target = elem.attrib.get("Target", "")
+        mode = elem.attrib.get("TargetMode", "")
+        if not rid or mode.lower() == "external":
+            continue
+        out[rid] = (rtype.rsplit("/", 1)[-1].lower(), target)
+    return out
+
+
+def _extract_xlsx_sheet_images(data: bytes) -> dict[int, list[tuple[str, bytes]]]:
+    """يستخرج صور كل ورقة عمل في XLSX عبر علاقات ZIP XML دون التأثير على read_only cells."""
+    sheet_images: dict[int, list[tuple[str, bytes]]] = {}
+    try:
+        with zipfile.ZipFile(io.BytesIO(data), "r") as zf:
+            names = set(zf.namelist())
+            if "xl/workbook.xml" not in names:
+                return {}
+            wb_root = ET.fromstring(zf.read("xl/workbook.xml"))
+            wb_rels = _parse_rels(zf, "xl/_rels/workbook.xml.rels")
+            sheet_idx = 0
+            for elem in wb_root.iter():
+                if not elem.tag.endswith("}sheet") and elem.tag != "sheet":
+                    continue
+                sheet_idx += 1
+                rid = next((v for k, v in elem.attrib.items() if k.endswith("}id") or k == "r:id"), "")
+                rel = wb_rels.get(rid)
+                if not rel:
+                    continue
+                ws_path = _resolve_zip_rel_target("xl/workbook.xml", rel[1])
+                if not ws_path or ws_path not in names:
+                    continue
+                ws_rels = _parse_rels(zf, _rels_path_for(ws_path))
+                collected: list[tuple[str, bytes]] = []
+                for _rrid, (rtype, target) in ws_rels.items():
+                    if rtype == "image":
+                        img_path = _resolve_zip_rel_target(ws_path, target)
+                        if img_path and img_path in names:
+                            info = zf.getinfo(img_path)
+                            if info.file_size <= _MAX_EMBEDDED_IMAGE_BYTES:
+                                collected.append((img_path, zf.read(img_path)))
+                    elif rtype == "drawing":
+                        dr_path = _resolve_zip_rel_target(ws_path, target)
+                        if not dr_path or dr_path not in names:
+                            continue
+                        dr_rels = _parse_rels(zf, _rels_path_for(dr_path))
+                        for _drid, (drtype, dtarget) in dr_rels.items():
+                            if drtype != "image":
+                                continue
+                            img_path = _resolve_zip_rel_target(dr_path, dtarget)
+                            if img_path and img_path in names:
+                                info = zf.getinfo(img_path)
+                                if info.file_size <= _MAX_EMBEDDED_IMAGE_BYTES:
+                                    collected.append((img_path, zf.read(img_path)))
+                if collected:
+                    sheet_images[sheet_idx] = collected
+    except Exception:  # noqa: BLE001
+        return {}
+    return sheet_images
 
 
 def _ext(filename: str) -> str:
@@ -384,13 +547,21 @@ def _docx_row_cells_dedup(row, qn) -> list[str]:
     return cells
 
 
-def extract_docx_units(data: bytes) -> tuple[list[dict[str, object]], list[str]]:
-    """استخراج DOCX مع احترام فواصل الصفحات والأقسام الصريحة، ومنع تكرار الدمج، وحفظ موقع كل جدول."""
+def extract_docx_units(
+    data: bytes,
+    *,
+    ocr: Any = None,
+    tenant_id: str | None = None,
+    filename: str = "",
+) -> tuple[list[dict[str, object]], list[str]]:
+    """استخراج DOCX مع فواصل الصفحات والأقسام، منع تكرار الدمج، وحفظ الجداول والصور المضمّنة (OCR)."""
     import docx
     from docx.opc.exceptions import PackageNotFoundError
     from docx.oxml.ns import qn
     from docx.table import Table
     from docx.text.paragraph import Paragraph
+
+    from .ocr import ocr_max_pages
 
     _check_zip_container(data, required_entry="word/document.xml", label="DOCX")
     try:
@@ -405,36 +576,112 @@ def extract_docx_units(data: bytes) -> tuple[list[dict[str, object]], list[str]]
     warnings: list[str] = []
     cur_lines: list[str] = []
     cur_tables: list[list[list[str]]] = []
+    cur_ocr_meta: list[tuple[float | None, str | None]] = []
     # Track blocks (lines, optional table_matrix) so estimated-page splitting keeps each table on its page.
     cur_blocks: list[tuple[list[str], list[list[str]] | None]] = []
     page_num = 1
     section_num = 1
     saw_explicit_break = False
+    seen_image_keys: set[str] = set()
+    ocr_images_attempted = 0
+    max_ocr_images = ocr_max_pages()
+    related_parts = getattr(document.part, "related_parts", {})
+    ocr_ready = _ocr_is_ready(ocr, tenant_id)
+    r_embed_attr = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}embed"
+    r_id_attr = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}id"
+
+    def _extract_paragraph_image_lines(p_el) -> list[str]:
+        nonlocal ocr_images_attempted
+        if not ocr_ready:
+            return []
+        rids: list[str] = []
+        for node in p_el.iter():
+            local = node.tag.rsplit("}", 1)[-1]
+            if local == "blip":
+                rid = node.attrib.get(r_embed_attr)
+                if rid:
+                    rids.append(rid)
+            elif local == "imagedata":
+                rid = node.attrib.get(r_id_attr)
+                if rid:
+                    rids.append(rid)
+        out_lines: list[str] = []
+        for rid in rids:
+            if rid in seen_image_keys:
+                continue
+            part = related_parts.get(rid)
+            if part is None:
+                continue
+            blob = getattr(part, "blob", b"")
+            if not blob:
+                continue
+            digest = hashlib.sha256(blob).hexdigest()
+            if digest in seen_image_keys:
+                seen_image_keys.add(rid)
+                continue
+            from .ocr import is_substantive_image
+
+            if not is_substantive_image(blob):
+                seen_image_keys.add(rid)
+                continue
+            if ocr_images_attempted >= max_ocr_images:
+                warnings.append(
+                    f"صفحة {page_num}: تم تجاوز حد الصور المعالجة بـ OCR ({max_ocr_images} — OCR_MAX_PAGES) داخل DOCX."
+                )
+                break
+            seen_image_keys.add(rid)
+            seen_image_keys.add(digest)
+            ocr_images_attempted += 1
+            part_name = str(getattr(part, "partname", "") or "")
+            text, conf, eng, img_warns, used = _run_embedded_image_ocr(
+                blob,
+                ocr=ocr,
+                tenant_id=tenant_id,
+                filename=filename,
+                context_label=f"صفحة {page_num} (صورة DOCX)",
+                image_name=part_name,
+            )
+            warnings.extend(img_warns)
+            if used and text:
+                out_lines.append(f"[نص صورة مضمّنة (OCR): {text}]")
+                cur_ocr_meta.append((conf, eng))
+        return out_lines
 
     def _flush(*, is_estimated: bool = False) -> None:
-        nonlocal cur_lines, cur_tables, page_num
+        nonlocal cur_lines, cur_tables, cur_ocr_meta, page_num
         if not any(line.strip() for line in cur_lines):
             cur_lines = []
             cur_tables = []
+            cur_ocr_meta = []
             return
         label = f"صفحة تقديرية {page_num}" if is_estimated else f"صفحة {page_num}"
         if section_num > 1 and not is_estimated:
             label = f"قسم {section_num} > {label}"
+        meta: dict[str, object] = {
+            "kind": "docx_estimated_page" if is_estimated else "docx_page",
+            "page": page_num,
+            "section": section_num,
+            "is_estimated": is_estimated,
+        }
+        if cur_ocr_meta:
+            confs = [c for c, _ in cur_ocr_meta if c is not None]
+            engines = list(dict.fromkeys(e for _, e in cur_ocr_meta if e))
+            meta["ocr_used"] = True
+            if confs:
+                meta["ocr_confidence"] = min(confs)
+            if engines:
+                meta["ocr_engine"] = ",".join(engines)
         units.append({
             "page": page_num,
             "text": "\n".join(cur_lines),
             "tables": cur_tables,
             "section_path": label,
-            "location_meta": {
-                "kind": "docx_estimated_page" if is_estimated else "docx_page",
-                "page": page_num,
-                "section": section_num,
-                "is_estimated": is_estimated,
-            },
+            "location_meta": meta,
         })
         page_num += 1
         cur_lines = []
         cur_tables = []
+        cur_ocr_meta = []
 
     def _has_section_break(p_el) -> bool:
         ppr = p_el.find(qn("w:pPr"))
@@ -481,6 +728,10 @@ def extract_docx_units(data: bytes) -> tuple[list[dict[str, object]], list[str]]
                         para_lines.append(cleaned)
                 if para_lines:
                     cur_blocks.append((para_lines, None))
+            img_ocr_lines = _extract_paragraph_image_lines(child)
+            if img_ocr_lines:
+                cur_lines.extend(img_ocr_lines)
+                cur_blocks.append((img_ocr_lines, None))
             if _has_section_break(child):
                 saw_explicit_break = True
                 _flush(is_estimated=False)
@@ -503,6 +754,11 @@ def extract_docx_units(data: bytes) -> tuple[list[dict[str, object]], list[str]]
     _flush(is_estimated=not saw_explicit_break)
 
     if not saw_explicit_break and len(units) == 1:
+        ocr_unit_meta = {
+            k: v
+            for k, v in (units[0].get("location_meta") or {}).items()  # type: ignore[union-attr]
+            if k in ("ocr_used", "ocr_confidence", "ocr_engine")
+        }
         total_len = sum(len(ln) for block_lines, _ in cur_blocks for ln in block_lines)
         if total_len > DOCX_ESTIMATED_CHARS_PER_PAGE:
             estimated_units: list[dict[str, object]] = []
@@ -526,6 +782,7 @@ def extract_docx_units(data: bytes) -> tuple[list[dict[str, object]], list[str]]
                         "estimated_page": epage,
                         "section": 1,
                         "is_estimated": True,
+                        **ocr_unit_meta,
                     },
                 })
                 epage += 1
@@ -551,17 +808,36 @@ def extract_docx_units(data: bytes) -> tuple[list[dict[str, object]], list[str]]
                 "estimated_page": 1,
                 "section": 1,
                 "is_estimated": True,
+                **ocr_unit_meta,
             }
             units[0]["section_path"] = "صفحة تقديرية 1"
-    return units, warnings
+    return units, list(dict.fromkeys(warnings))
 
 
-def _extract_docx(data: bytes, filename: str) -> ExtractedFile:
-    units, warnings = extract_docx_units(data)
+def _extract_docx(
+    data: bytes,
+    filename: str,
+    *,
+    ocr: Any = None,
+    tenant_id: str | None = None,
+) -> ExtractedFile:
+    units, warnings = extract_docx_units(data, ocr=ocr, tenant_id=tenant_id, filename=filename)
     text = "\n".join(str(u["text"]) for u in units if str(u.get("text") or "").strip())
     all_tables: list[list[list[str]]] = []
+    ocr_confs: list[float] = []
+    ocr_engines: list[str] = []
+    ocr_used = False
     for u in units:
         all_tables.extend(u.get("tables") or [])  # type: ignore[arg-type]
+        meta = u.get("location_meta") or {}
+        if isinstance(meta, dict) and meta.get("ocr_used"):
+            ocr_used = True
+            if meta.get("ocr_confidence") is not None:
+                ocr_confs.append(float(meta["ocr_confidence"]))
+            if meta.get("ocr_engine"):
+                for eng in str(meta["ocr_engine"]).split(","):
+                    if eng and eng not in ocr_engines:
+                        ocr_engines.append(eng)
     return ExtractedFile(
         filename=filename,
         ext="docx",
@@ -570,6 +846,9 @@ def _extract_docx(data: bytes, filename: str) -> ExtractedFile:
         tables=all_tables,
         warnings=warnings,
         units=units,
+        ocr_used=ocr_used,
+        ocr_confidence=min(ocr_confs) if ocr_confs else None,
+        ocr_engine=",".join(ocr_engines) if ocr_used and ocr_engines else None,
     )
 
 
@@ -581,8 +860,16 @@ def _format_cell_value(value: Any) -> str:
     return str(value)
 
 
-def _extract_xlsx(data: bytes, filename: str) -> ExtractedFile:
+def _extract_xlsx(
+    data: bytes,
+    filename: str,
+    *,
+    ocr: Any = None,
+    tenant_id: str | None = None,
+) -> ExtractedFile:
     from openpyxl import load_workbook
+
+    from .ocr import is_substantive_image, ocr_max_pages
 
     _check_zip_container(data, required_entry="xl/workbook.xml", label="XLSX")
     try:
@@ -590,6 +877,16 @@ def _extract_xlsx(data: bytes, filename: str) -> ExtractedFile:
     except Exception as exc:  # noqa: BLE001 - ملف مشفّر/تالف
         raise IngestRejected(
             f"تعذّر قراءة XLSX ({type(exc).__name__}) — الملفات المحمية بكلمة مرور غير مدعومة") from exc
+
+    ocr_ready = _ocr_is_ready(ocr, tenant_id)
+    sheet_images = _extract_xlsx_sheet_images(data) if ocr_ready else {}
+    seen_hashes: set[str] = set()
+    ocr_images_attempted = 0
+    max_ocr_images = ocr_max_pages()
+    warnings: list[str] = []
+    ocr_confs: list[float] = []
+    ocr_engines: list[str] = []
+    ocr_used = False
 
     lines: list[str] = []
     tables: list[list[list[str]]] = []
@@ -604,19 +901,68 @@ def _extract_xlsx(data: bytes, filename: str) -> ExtractedFile:
                 continue
             sheet_lines.append(" | ".join(cells))
             table.append(cells)
-        if table:
+
+        sheet_ocr_used = False
+        sheet_ocr_confs: list[float] = []
+        sheet_ocr_engines: list[str] = []
+        if ocr_ready and sheet_idx in sheet_images:
+            for img_path, img_bytes in sheet_images[sheet_idx]:
+                digest = hashlib.sha256(img_bytes).hexdigest()
+                if digest in seen_hashes:
+                    continue
+                if not is_substantive_image(img_bytes):
+                    seen_hashes.add(digest)
+                    continue
+                if ocr_images_attempted >= max_ocr_images:
+                    warnings.append(
+                        f"ورقة {sheet_idx} ({sheet_title}): تم تجاوز حد الصور المعالجة بـ OCR ({max_ocr_images} — OCR_MAX_PAGES)."
+                    )
+                    break
+                seen_hashes.add(digest)
+                ocr_images_attempted += 1
+                text, conf, eng, img_warns, used = _run_embedded_image_ocr(
+                    img_bytes,
+                    ocr=ocr,
+                    tenant_id=tenant_id,
+                    filename=filename,
+                    context_label=f"ورقة {sheet_idx}: {sheet_title} (صورة XLSX)",
+                    image_name=img_path,
+                )
+                warnings.extend(img_warns)
+                if used and text:
+                    sheet_lines.append(f"[نص صورة مضمّنة (OCR): {text}]")
+                    sheet_ocr_used = True
+                    ocr_used = True
+                    if conf is not None:
+                        sheet_ocr_confs.append(conf)
+                        ocr_confs.append(conf)
+                    if eng:
+                        if eng not in sheet_ocr_engines:
+                            sheet_ocr_engines.append(eng)
+                        if eng not in ocr_engines:
+                            ocr_engines.append(eng)
+
+        if table or sheet_ocr_used:
             lines.extend(sheet_lines)
-            tables.append(table)
+            if table:
+                tables.append(table)
+            meta: dict[str, object] = {
+                "kind": "xlsx_sheet",
+                "sheet_index": sheet_idx,
+                "sheet_name": sheet_title,
+            }
+            if sheet_ocr_used:
+                meta["ocr_used"] = True
+                if sheet_ocr_confs:
+                    meta["ocr_confidence"] = min(sheet_ocr_confs)
+                if sheet_ocr_engines:
+                    meta["ocr_engine"] = ",".join(sheet_ocr_engines)
             units.append({
                 "page": sheet_idx,
                 "text": "\n".join(sheet_lines),
-                "tables": [table],
+                "tables": [table] if table else [],
                 "section_path": f"ورقة {sheet_idx}: {sheet_title}",
-                "location_meta": {
-                    "kind": "xlsx_sheet",
-                    "sheet_index": sheet_idx,
-                    "sheet_name": sheet_title,
-                },
+                "location_meta": meta,
             })
     wb.close()
     return ExtractedFile(
@@ -625,7 +971,11 @@ def _extract_xlsx(data: bytes, filename: str) -> ExtractedFile:
         text="\n".join(lines),
         pages=len(units) or 1,
         tables=tables,
+        warnings=list(dict.fromkeys(warnings)),
         units=units,
+        ocr_used=ocr_used,
+        ocr_confidence=min(ocr_confs) if ocr_confs else None,
+        ocr_engine=",".join(ocr_engines) if ocr_used and ocr_engines else None,
     )
 
 
@@ -776,7 +1126,7 @@ _EXTRACTORS = {
 
 
 def extracted_to_parsed(extracted: ExtractedFile, *, mime_type: str = ""):
-    """تحويل ExtractedFile إلى ParsedDocument دون إعادة قراءة البايتات."""
+    """تحويل ExtractedFile إلى ParsedDocument دون إعادة قراءة البايتات مع حفظ بيانات الـ OCR."""
     from .ports import ParsedDocument, ParsedPage
 
     effective_mime = mime_type or SUPPORTED_EXT.get(extracted.ext, "application/octet-stream")
@@ -786,6 +1136,12 @@ def extracted_to_parsed(extracted: ExtractedFile, *, mime_type: str = ""):
                 page=int(u["page"]),
                 text=str(u["text"]),
                 tables=u.get("tables") or None,  # type: ignore[arg-type]
+                is_ocr=bool(isinstance(u.get("location_meta"), dict) and u["location_meta"].get("ocr_used")),
+                confidence=(
+                    float(u["location_meta"]["ocr_confidence"])
+                    if isinstance(u.get("location_meta"), dict) and u["location_meta"].get("ocr_confidence") is not None
+                    else None
+                ),
                 section_path=u.get("section_path"),  # type: ignore[arg-type]
                 location_meta=u.get("location_meta"),  # type: ignore[arg-type]
             )
@@ -796,22 +1152,38 @@ def extracted_to_parsed(extracted: ExtractedFile, *, mime_type: str = ""):
             return ParsedDocument(
                 pages=page_objs,
                 mime_type=effective_mime,
-                ocr_used=False,
+                ocr_used=bool(extracted.ocr_used),
                 warnings=list(extracted.warnings) or None,
+                ocr_confidence=extracted.ocr_confidence,
+                ocr_engine=extracted.ocr_engine,
             )
 
     return ParsedDocument(
         pages=[ParsedPage(page=1, text=extracted.text, tables=extracted.tables or None, section_path="صفحة 1")],
         mime_type=effective_mime,
-        ocr_used=False,
+        ocr_used=bool(extracted.ocr_used),
         warnings=list(extracted.warnings) or None,
+        ocr_confidence=extracted.ocr_confidence,
+        ocr_engine=extracted.ocr_engine,
     )
 
 
-def extract(data: bytes, filename: str, *, mime_type: str = "") -> ExtractedFile:
-    """الواجهة العامة: يتحقق ثم يستخرج مرة واحدة. أي مشكلة ⇒ IngestRejected برسالة عربية."""
+def extract(
+    data: bytes,
+    filename: str,
+    *,
+    mime_type: str = "",
+    ocr: Any = None,
+    tenant_id: str | None = None,
+) -> ExtractedFile:
+    """الواجهة العامة: يتحقق ثم يستخرج مرة واحدة (مع دعم OCR لـ DOCX/XLSX عند تمريره). أي مشكلة ⇒ IngestRejected."""
     ext = validate_upload_header(data, filename, mime_type=mime_type)
-    result = _EXTRACTORS[ext](data, filename)
+    if ext == "docx":
+        result = _extract_docx(data, filename, ocr=ocr, tenant_id=tenant_id)
+    elif ext == "xlsx":
+        result = _extract_xlsx(data, filename, ocr=ocr, tenant_id=tenant_id)
+    else:
+        result = _EXTRACTORS[ext](data, filename)
     if result.chars < MIN_TEXT_CHARS:
         raise IngestRejected(
             f"لا يوجد نص كافٍ في الملف ({result.chars} حرفاً) — "

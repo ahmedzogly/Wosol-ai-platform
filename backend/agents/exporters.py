@@ -257,21 +257,28 @@ def _html(bundle: ExportBundle) -> str:
 
     stamp_parts: list[str] = []
     if bundle.audit_hash:
-        seq_html = _ltr_bdi(str(bundle.audit_seq if bundle.audit_seq is not None else "—"))
-        stamp_parts.append(f"سجل التدقيق: #{seq_html} · {_ltr_bdi(bundle.audit_hash[:24] + '…')}")
+        seq_str = str(bundle.audit_seq if bundle.audit_seq is not None else "—")
+        stamp_parts.append(
+            f'<span class="stamp-item">سجل التدقيق: {_ltr_bdi("#" + seq_str)} · {_ltr_bdi(bundle.audit_hash[:24] + "…")}</span>'
+        )
     else:
-        stamp_parts.append("ختم التدقيق: غير متاح")
+        stamp_parts.append('<span class="stamp-item">ختم التدقيق: غير متاح</span>')
     if bundle.message_id:
-        stamp_parts.append(f"رسالة: {_ltr_bdi(bundle.message_id)}")
+        stamp_parts.append(f'<span class="stamp-item">رسالة: {_ltr_bdi(bundle.message_id)}</span>')
     if bundle.content_sha256:
-        stamp_parts.append(f"SHA-256: {_ltr_bdi(bundle.content_sha256[:24] + '…')}")
-    stamp_html = " · ".join(stamp_parts)
+        stamp_parts.append(
+            f'<span class="stamp-item"><span dir="ltr" style="unicode-bidi:isolate">SHA-256: {_ltr_bdi(bundle.content_sha256[:24] + "…")}</span></span>'
+        )
+    stamp_html = ' <span class="stamp-sep">·</span> '.join(stamp_parts)
+
+    raw_title = (bundle.title or "").strip()
+    heading_title = "نتائج التحليل الموثّقة" if (not raw_title or raw_title == "تقرير موثّق") else raw_title
 
     meta_html = (
-        f"المستأجر: {_ltr_bdi(bundle.tenant_id)} · "
-        f"بواسطة: {_ltr_bdi(bundle.generated_by)} · "
-        f"التاريخ: <bdi dir=\"ltr\" style=\"unicode-bidi:isolate\">{_esc(bundle.generated_at.strftime('%Y-%m-%d %H:%M'))}</bdi> UTC · "
-        f"تكلفة الاستعلام: {_pdf_text(f'{_format_cost_egp(bundle.cost_egp)} ج.م')}"
+        f'<span class="meta-item">المستأجر: {_ltr_bdi(bundle.tenant_id)}</span> · '
+        f'<span class="meta-item">بواسطة: {_ltr_bdi(bundle.generated_by)}</span> · '
+        f'<span class="meta-item">التاريخ: <bdi dir="ltr" style="unicode-bidi:isolate">{_esc(bundle.generated_at.strftime("%Y-%m-%d %H:%M"))}</bdi> UTC</span> · '
+        f'<span class="meta-item">تكلفة الاستعلام: {_pdf_text(f"{_format_cost_egp(bundle.cost_egp)} ج.م")}</span>'
     )
     answer_html = _render_markdown_pdf(bundle.answer)
 
@@ -283,7 +290,8 @@ body {{ font-family: 'Arabic', 'DejaVu Sans', sans-serif; font-size: 11.5pt; col
 h1 {{ font-size: 17pt; color:#1F4E79; border-bottom:2px solid #1F4E79; padding-bottom:6px; }}
 .letterhead {{ font-size:10pt; color:#1F4E79; letter-spacing:.2px;
   border-bottom:1px solid #B7C9DB; padding-bottom:4px; margin-bottom:10px; }}
-.meta {{ font-size:9.5pt; color:#555; margin-bottom:12px; }}
+.meta {{ font-size:9.3pt; color:#555; margin-bottom:12px; line-height:1.8; }}
+.meta-item {{ display:inline-block; white-space:nowrap; }}
 .answer {{ background:#F2F7FB; border-right:4px solid #1F4E79; padding:10px 14px; margin:12px 0; white-space:normal; }}
 .answer p {{ margin:0 0 8px; }}
 .answer p:last-child {{ margin-bottom:0; }}
@@ -291,7 +299,10 @@ h1 {{ font-size: 17pt; color:#1F4E79; border-bottom:2px solid #1F4E79; padding-b
 .answer h2 {{ font-size:13pt; }}
 .answer h3 {{ font-size:11.8pt; }}
 .answer h4 {{ font-size:11pt; }}
-.answer ul, .answer ol {{ margin:4px 0 8px; padding-right:20px; }}
+.answer ul {{ margin:4px 0 8px; padding-right:20px; }}
+.answer ol.md-ol {{ margin:4px 0 8px; padding-right:4px; list-style:none; }}
+.answer ol.md-ol li {{ margin:3px 0; }}
+.answer .ol-num {{ display:inline-block; min-width:1.4em; font-weight:700; color:#1F4E79; direction:ltr; unicode-bidi:isolate; margin-left:4px; }}
 .answer li {{ margin:2px 0; }}
 .answer pre {{ background:#eaf1f7; border:1px solid #c7d6e4; border-radius:4px; padding:8px 10px; direction:ltr; text-align:left; white-space:pre-wrap; overflow-wrap:anywhere; font-size:9.5pt; }}
 .answer code {{ background:#eaf1f7; padding:1px 4px; border-radius:3px; font-size:9.8pt; direction:ltr; unicode-bidi:isolate; font-family:'DejaVu Sans Mono', monospace; }}
@@ -303,10 +314,12 @@ th {{ background:#1F4E79; color:#fff; padding:6px; font-size:10.5pt; text-align:
 td {{ border:1px solid #B7C9DB; padding:6px; text-align:right; }}
 bdi {{ direction:ltr; unicode-bidi:isolate; }}
 ul {{ padding-right:18px; }}
-.stamp {{ margin-top:18px; font-size:8.6pt; color:#666; border-top:1px dashed #bbb; padding-top:6px; line-height:1.6; }}
+.stamp {{ margin-top:18px; font-size:8.6pt; color:#666; border-top:1px dashed #bbb; padding-top:6px; line-height:1.8; }}
+.stamp-item {{ display:inline-block; white-space:nowrap; margin-left:8px; }}
+.stamp-sep {{ padding:0 4px 0 0; color:#999; }}
 </style></head><body>
 <div class="letterhead">{_esc(REPORT_LETTERHEAD)}</div>
-<h1>{_pdf_text(bundle.title)}</h1>
+<h1>{_pdf_text(heading_title)}</h1>
 <div class="meta">{meta_html}</div>
 <div class="answer">{answer_html}</div>
 {tables_and_sources_html}
@@ -329,8 +342,9 @@ def _ltr_bdi(value: Any) -> str:
 
 _LTR_TOKEN = re.compile(
     r"(?P<uuid>\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b)"
-    r"|(?P<iso_dt>\b\d{4}[-/]\d{2}[-/]\d{2}(?:[T\s]\d{2}:\d{2}(?::\d{2})?(?:Z|[+-]\d{2}:\d{2})?)?\b)"
+    r"|(?P<iso_dt>\b\d{4}[-/]\d{2}[-/]\d{2}(?:[T\s]\d{2}:\d{2}(?::\d{2})?(?:\s*(?:UTC|GMT|EET|EEST|Z)|[+-]\d{2}:\d{2})?)?\b)"
     r"|(?P<dmy_dt>\b\d{1,2}[-/]\d{1,2}[-/]\d{4}\b)"
+    r"|(?P<time_tz>\b\d{1,2}:\d{2}(?::\d{2})?(?:\s+(?:UTC|GMT|EET|EEST)|Z)?\b)"
     r"|(?P<hex>(?<![\w])(?=[0-9a-fA-F]*\d)[0-9a-fA-F]{16,64}(?:…|\.\.\.)?(?![\w]))"
     r"|(?P<code_id>\b[A-Za-z][A-Za-z0-9._-]*(?:-[A-Za-z0-9._-]+)+(?:\.[A-Za-z0-9]+)?\b)"
     r"|(?P<num>(?<![\w\-])[-+]?(?:[0-9٠-٩]+(?:[.,٬٫][0-9٠-٩]+)*)(?:\s*%)?)",
@@ -467,18 +481,30 @@ def _render_markdown_pdf(text: str) -> str:
                 i += 1
             out.append("<ul>" + "".join(items) + "</ul>")
             continue
-        # Ordered list
+        # Ordered list (keep items separated by blank lines inside ONE <ol> with explicit RTL-safe numbering)
         if _MD_OL_RE.match(line):
             items = []
             start_num = int(_MD_OL_RE.match(line).group(1))  # type: ignore[union-attr]
+            seq_num = start_num
             while i < n:
                 om = _MD_OL_RE.match(lines[i])
-                if not om:
-                    break
-                items.append(f"<li>{_render_inline_md_pdf(om.group(2))}</li>")
-                i += 1
+                if om:
+                    items.append(
+                        f'<li><bdi dir="ltr" class="ol-num">{seq_num}.</bdi> {_render_inline_md_pdf(om.group(2))}</li>'
+                    )
+                    seq_num += 1
+                    i += 1
+                    continue
+                if not lines[i].strip():
+                    look = i + 1
+                    while look < n and not lines[look].strip():
+                        look += 1
+                    if look < n and _MD_OL_RE.match(lines[look]):
+                        i = look
+                        continue
+                break
             start_attr = f' start="{start_num}"' if start_num != 1 else ""
-            out.append(f"<ol{start_attr}>" + "".join(items) + "</ol>")
+            out.append(f'<ol class="md-ol"{start_attr}>' + "".join(items) + "</ol>")
             continue
         # Paragraph
         para_lines: list[str] = []

@@ -411,7 +411,7 @@ async function download(format: "xlsx" | "pdf"): Promise<void> {
   if (!exportReady || !exportAnswer) return;
   try {
     const blob = await api.exportReport(
-      format, "تقرير موثّق", exportAnswer, exportSources, exportCostEgp, exportMessageId);
+      format, "ملخص الإجابة الموثّقة", exportAnswer, exportSources, exportCostEgp, exportMessageId);
     const url = URL.createObjectURL(blob);
     const link = el("a") as HTMLAnchorElement;
     link.href = url;

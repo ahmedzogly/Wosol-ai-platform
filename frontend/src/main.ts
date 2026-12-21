@@ -77,11 +77,20 @@ function toast(message: string, models: string[] = [], durationMs = 3000): void 
 function fail(error: unknown): void {
   toast(error instanceof ApiError ? error.message : "تعذّر إتمام العملية");
 }
+const MAX_UPLOAD_MB = 25;
+const MAX_UPLOAD_BYTES = MAX_UPLOAD_MB * 1024 * 1024;
+
 function uploadErrorMessage(error: unknown): string {
-  if (error instanceof ApiError && error.message === "x-demo-user is required in explicit demo-auth mode") {
-    return "يرجى اختيار هوية العرض المحلي من القائمة العلوية أولاً";
+  if (error instanceof ApiError) {
+    if (error.status === 413) {
+      return `حجم الملف يتجاوز الحد المسموح للرفع (${MAX_UPLOAD_MB} ميجابايت)`;
+    }
+    if (error.message === "x-demo-user is required in explicit demo-auth mode") {
+      return "يرجى اختيار هوية العرض المحلي من القائمة العلوية أولاً";
+    }
+    return error.message;
   }
-  return error instanceof ApiError ? error.message : "تعذّر رفع المستند؛ حاول مرة أخرى";
+  return "تعذّر رفع المستند؛ حاول مرة أخرى";
 }
 
 /* ------------------------------- الهوية والتبويب -------------------------- */
@@ -543,6 +552,14 @@ $("#upload-form").addEventListener("submit", async (event) => {
   status.className = "upload-result";
   const file = fileInput.files?.[0];
   if (!file) { setUploadStatus("اختر ملفاً أولاً", "error"); return; }
+  if (file.size > MAX_UPLOAD_BYTES) {
+    const sizeMb = (file.size / (1024 * 1024)).toFixed(1);
+    setUploadStatus(
+      `حجم الملف «${file.name}» (${sizeMb} ميجابايت) يتجاوز الحد المسموح (${MAX_UPLOAD_MB} ميجابايت)`,
+      "error",
+    );
+    return;
+  }
   const departments = selectedUploadDepartments();
   if (!departments.length) {
     setUploadStatus("اختر قسماً واحداً على الأقل قبل رفع المستند", "error");

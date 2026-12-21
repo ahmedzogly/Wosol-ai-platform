@@ -238,13 +238,16 @@ def _html(bundle: ExportBundle) -> str:
     snippet_columns = _snippet_columns(cols)
     rows_html = "".join(
         "<tr>" + "".join(
-            f"<td>{_pdf_text(_truncate_at_word(value, 180) if index in snippet_columns else value)}</td>"
+            f'<td dir="auto" style="unicode-bidi:plaintext;text-align:start">{_pdf_text(_truncate_at_word(value, 180))}</td>'
+            if index in snippet_columns
+            else f"<td>{_pdf_text(value)}</td>"
             for index, value in enumerate(row)) + "</tr>"
         for row in bundle.rows) or "<tr><td colspan='9'>لا توجد صفوف جدولية</td></tr>"
     head_html = "".join(f"<th>{_pdf_text(c)}</th>" for c in cols)
     src_rows = "".join(
         f"<li><b>{_pdf_text(s.get('filename', ''))}</b> — ص{_pdf_text(s.get('page', '?'))} · "
-        f"{_pdf_text(_truncate_at_word(s.get('snippet', ''), 220))}</li>" for s in bundle.sources
+        f'<span dir="auto" style="unicode-bidi:plaintext">{_pdf_text(_truncate_at_word(s.get("snippet", ""), 220))}</span></li>'
+        for s in bundle.sources
     ) or "<li>لا مصادر مرافقة</li>"
 
     if _is_duplicate_sources_table(bundle):

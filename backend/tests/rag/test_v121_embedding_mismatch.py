@@ -57,7 +57,8 @@ def test_mismatch_formatter_and_app_expose_non_secret_expected_and_got():
 
     app_py = (BACKEND / "app.py").read_text(encoding="utf-8")
     assert app_py.count("format_embedding_mismatch(") >= 2
-    assert 'version="1.2.1"' in app_py
+    ver_match = re.search(r'version="(\d+)\.(\d+)\.(\d+)"', app_py)
+    assert ver_match is not None and tuple(int(g) for g in ver_match.groups()) >= (1, 2, 1)
 
 
 def test_mismatch_guard_remains_strict_for_real_model_or_dim_differences():

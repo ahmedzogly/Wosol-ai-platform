@@ -81,7 +81,7 @@
           <div class="card" id="pane-docs">
             <div class="card-head"><h2>رفع مستند</h2></div>
             <form id="upload-form" class="stack">
-              <input type="file" id="upload-file" accept=".pdf,.docx,.xlsx,.csv,.txt" />
+              <input type="file" id="upload-file" accept=".pdf,.docx,.xlsx,.xls,.csv,.tsv,.txt,.md" />
               <fieldset class="upload-departments" aria-describedby="upload-tags-summary">
                 <legend class="field-label">الأقسام المسموح لها بالاطلاع</legend>
                 <label class="upload-department"><input type="checkbox" name="upload-tags" value="finance" /> المالية (finance)</label>
@@ -93,7 +93,7 @@
               <input type="date" id="upload-date" />
               <button class="primary" type="submit">رفع مستند</button>
               <small id="upload-result" class="upload-result" role="status" aria-live="polite"></small>
-              <small class="hint">PDF · DOCX · XLSX · CSV · TXT — حتى 25 ميجابايت</small>
+              <small class="hint">PDF · DOCX · XLSX · XLS · CSV · TSV · TXT · MD — حتى 25 ميجابايت</small>
             </form>
             <div class="documents-index" id="documents-index" aria-live="polite">
               <p class="empty">جارٍ تحميل المستندات المتاحة...</p>

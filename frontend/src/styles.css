@@ -103,6 +103,7 @@ textarea { resize: vertical; line-height: 1.7; }
 .hint { color: var(--muted); font-size: .76rem; }
 .upload-result { min-height: 0; font-size: .84rem; }
 .upload-result.success { color: var(--ok); }
+.upload-result.warn { color: var(--warn); }
 .upload-result.error { color: var(--err); }
 .upload-result:empty { display: none; }
 .upload-departments { border: 0; margin: 0; padding: 0; display: grid; gap: 7px; }
@@ -147,7 +148,20 @@ button:disabled { opacity: .5; cursor: not-allowed; }
   white-space: pre-wrap; overflow-wrap: anywhere; font-size: .95rem;
 }
 .msg.user { align-self: flex-start; background: var(--brand-soft); border: 1px solid #D5E7DB; }
-.msg.assistant { align-self: flex-end; background: #FBFCFB; border: 1px solid var(--line); }
+.msg.assistant { align-self: flex-end; background: #FBFCFB; border: 1px solid var(--line); white-space: normal; }
+.msg.assistant p { margin: 0 0 8px; }
+.msg.assistant p:last-child { margin-bottom: 0; }
+.msg.assistant h3, .msg.assistant h4 { margin: 10px 0 5px; color: var(--brand); font-size: .96rem; }
+.msg.assistant h4 { font-size: .92rem; }
+.msg.assistant ul, .msg.assistant ol { margin: 4px 0 8px; padding-right: 20px; }
+.msg.assistant li { margin: 2px 0; }
+.msg.assistant code { background: #EEF3F0; border-radius: 5px; padding: 1px 5px; font-family: "Cascadia Mono", Consolas, monospace; font-size: .84rem; direction: ltr; unicode-bidi: isolate; }
+.msg.assistant pre { background: #EEF3F0; border: 1px solid var(--line-strong); border-radius: 8px; padding: 9px 11px; overflow-x: auto; direction: ltr; text-align: left; }
+.msg.assistant pre code { background: transparent; padding: 0; }
+.msg.assistant hr { border: 0; border-top: 1px solid var(--line-strong); margin: 9px 0; }
+.msg.assistant a { color: var(--brand-2); text-decoration: underline; }
+.msg.assistant .md-table { margin: 8px 0; font-size: .84rem; width: 100%; border-collapse: collapse; }
+.msg.assistant .md-table th, .msg.assistant .md-table td { border: 1px solid var(--line-strong); padding: 6px 8px; text-align: right; }
 .msg .meta { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-top: 8px; }
 .composer { flex: 0 0 auto; margin-top: 14px; display: grid; gap: 10px; }
 .composer-actions { display: flex; gap: 10px; flex-wrap: wrap; }

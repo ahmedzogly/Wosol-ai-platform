@@ -140,13 +140,12 @@ class PgRag:
 
     # ------------------------- الكتابة (ingest) -------------------------
     def ingest(self, data: bytes, *, filename: str, tenant_id: str, document_id: str | None = None,
-               mime_type: str = "", acl_tags: Iterable[str] = ()):
-        """نفس توقيع ودلالات `ArabicRagPipeline.ingest` — بما فيها الحجر الصحي
-        للمستندات بلا نص كافٍ (quarantined) بدل فهرسة مستند فارغ."""
+               mime_type: str = "", acl_tags: Iterable[str] = (), parsed_doc=None):
+        """نفس توقيع ودلالات `ArabicRagPipeline.ingest` — يعيد استخدام `parsed_doc` دون إعادة تحليل."""
         import hashlib
 
         from rag.chunker import chunk_document
-        from rag.parsers import detect_mime, pick_parser
+        from rag.parsers import detect_mime
         from rag.pipeline import DocumentRecord, IngestionError
         from rag.arabic_normalize import index_text
         from rag.ports import Chunk
@@ -163,11 +162,14 @@ class PgRag:
         mime = detect_mime(filename, mime_type)
         sha = hashlib.sha256(data).hexdigest()
         spec = self._spec(tags[0], filename, tenant_id)
-        try:
-            parsed = _parse_any(data, filename, mime, ocr=self.ocr, tenant_id=tenant_id)
-        except Exception as exc:  # noqa: BLE001
-            return DocumentRecord(id=doc_id, filename=filename, mime_type=mime, sha256=sha,
-                                  status="failed", error=str(exc))
+        if parsed_doc is not None:
+            parsed = parsed_doc
+        else:
+            try:
+                parsed = _parse_any(data, filename, mime, ocr=self.ocr, tenant_id=tenant_id)
+            except Exception as exc:  # noqa: BLE001
+                return DocumentRecord(id=doc_id, filename=filename, mime_type=mime, sha256=sha,
+                                      status="failed", error=str(exc))
 
         warnings = list(parsed.warnings or [])
         ocr_used = bool(getattr(parsed, "ocr_used", False))
@@ -369,23 +371,18 @@ def _as_uuid(value: Any, tenant_id: str | None = None) -> str | None:
 
 
 def _parse_any(data: bytes, filename: str, mime: str, *, ocr=None, tenant_id: str | None = None):
-    """محلل موحّد يحفظ أرقام الصفحات وأوراق العمل الحقيقية ويدعم OCR لـ PDF المصوّر."""
+    """محلل موحّد يحفظ أرقام الصفحات وأوراق العمل والترميز العربي ويدعم OCR لـ PDF المصوّر."""
     import io
 
-    from rag.ports import ParsedDocument, ParsedPage
+    from rag.ingest_api import IngestRejected, _assert_pdf_header, extract, extracted_to_parsed
 
     ext = filename.rsplit(".", 1)[-1].lower() if "." in filename else ""
-    if ext in {"txt", "md"}:
-        from rag.parsers import pick_parser
-        return pick_parser(filename, mime).parse(data, filename, mime)
-
-    from rag.ingest_api import IngestRejected, extract
-
     if ext == "pdf":
         from pypdf import PdfReader
         from pypdf.errors import FileNotDecryptedError
         from rag.parsers import TextPdfParser
 
+        _assert_pdf_header(data)
         try:
             reader = PdfReader(io.BytesIO(data))
             if reader.is_encrypted and reader.decrypt("") == 0:
@@ -398,37 +395,8 @@ def _parse_any(data: bytes, filename: str, mime: str, *, ocr=None, tenant_id: st
             raise IngestRejected(f"تعذّر قراءة PDF: {type(exc).__name__}") from exc
         return TextPdfParser(ocr=ocr).parse(data, filename, mime, tenant_id=tenant_id)
 
-    try:
-        out = extract(data, filename, mime_type=mime)
-    except IngestRejected:
-        raise
-
-    if out.units:
-        page_objs = [
-            ParsedPage(
-                page=int(u["page"]),
-                text=str(u["text"]),
-                tables=u.get("tables") or None,  # type: ignore[arg-type]
-                section_path=u.get("section_path"),  # type: ignore[arg-type]
-                location_meta=u.get("location_meta"),  # type: ignore[arg-type]
-            )
-            for u in out.units
-            if str(u.get("text") or "").strip()
-        ]
-        if page_objs:
-            return ParsedDocument(
-                pages=page_objs,
-                mime_type=mime or "application/octet-stream",
-                ocr_used=False,
-                warnings=list(out.warnings) or None,
-            )
-
-    return ParsedDocument(
-        pages=[ParsedPage(page=1, text=out.text, tables=out.tables or None, section_path="ورقة 1")],
-        mime_type=mime or "application/octet-stream",
-        ocr_used=False,
-        warnings=list(out.warnings) or None,
-    )
+    out = extract(data, filename, mime_type=mime)
+    return extracted_to_parsed(out, mime_type=mime)
 
 
 def _tier_value(tier: Any) -> str | None:

@@ -147,7 +147,7 @@ class PgRag:
         from rag.chunker import chunk_document
         from rag.parsers import detect_mime
         from rag.pipeline import DocumentRecord, IngestionError
-        from rag.arabic_normalize import index_text
+        from rag.arabic_normalize import embedding_text, strip_control_chars
         from rag.ports import Chunk
 
         tags = tuple(t for t in acl_tags if t)
@@ -188,9 +188,9 @@ class PgRag:
 
         from agents.pii import redact_for_llm
         for page in parsed.pages:
-            page.text = redact_for_llm((page.text or "").replace("\x00", ""))
+            page.text = redact_for_llm(strip_control_chars(page.text or ""))
             if page.section_path:
-                page.section_path = page.section_path.replace("\x00", "")
+                page.section_path = strip_control_chars(page.section_path)
 
         chunks = chunk_document(parsed, acl_tags=tags, embedding_model_id=embedder.model_id)
         if not chunks:
@@ -202,7 +202,7 @@ class PgRag:
             )
 
         vectors = embedder.embed_documents(
-            [index_text(c.content) for c in chunks], tenant_id=tenant_id)
+            [embedding_text(c.content) for c in chunks], tenant_id=tenant_id)
         if len(vectors) != len(chunks):
             raise RuntimeError(
                 f"embedding provider returned {len(vectors)} vectors for {len(chunks)} chunks")
@@ -260,10 +260,37 @@ class PgRag:
         with self.f.transaction() as conn, conn.cursor() as cur:
             cur.execute("DELETE FROM documents WHERE id = %s AND tenant_id = %s", (doc_id, tenant_id))
 
+    def list_authorized_documents(self, *, ctx, policies) -> list[dict[str, Any]]:
+        """Metadata-only active document inventory filtered by tenant + Pre-Retrieval ACL."""
+        from rag.acl import build_filter
+        from rag.arabic_normalize import strip_control_chars
+
+        acl = build_filter(ctx, policies)
+        if not acl.allowed_tags:
+            return []
+        rows = self.docs.list_accessible_documents(
+            tenant_id=acl.tenant_id, allowed_tags=acl.allowed_tags,
+        )
+        out: list[dict[str, Any]] = []
+        for row in rows:
+            raw_id = row.get("id")
+            out.append({
+                "id": self.external_id(str(raw_id), acl.tenant_id) if raw_id is not None else "",
+                "filename": strip_control_chars(str(row.get("filename") or "")),
+                "mime_type": row.get("mime_type"),
+                "pages": row.get("pages"),
+                "status": row.get("status"),
+                "lifecycle": row.get("lifecycle"),
+                "effective_date": str(row["effective_date"]) if row.get("effective_date") else None,
+                "chunks": int(row.get("chunks") or 0),
+                "acl_tags": list(row.get("acl_tags") or ()),
+            })
+        return out
+
     # ------------------------- القراءة (search) -------------------------
     def search(self, query: str, *, ctx, policies, top_k: int = 8, use_rerank: bool | None = None):
         from rag.acl import build_filter
-        from rag.arabic_normalize import index_text
+        from rag.arabic_normalize import embedding_text
 
         acl = build_filter(ctx, policies)
         if not acl.allowed_tags:
@@ -284,7 +311,7 @@ class PgRag:
             return []
 
         try:
-            vector = embedder.embed_query(index_text(query), tenant_id=acl.tenant_id)
+            vector = embedder.embed_query(embedding_text(query), tenant_id=acl.tenant_id)
         except Exception as exc:  # noqa: BLE001
             self._degraded = f"embedding provider failed: {type(exc).__name__}"
             raise RuntimeError(f"تعذّر إنشاء تضمين حقيقي للسؤال: {type(exc).__name__}") from exc

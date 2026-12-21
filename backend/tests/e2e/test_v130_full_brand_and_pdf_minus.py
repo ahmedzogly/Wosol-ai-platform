@@ -165,5 +165,5 @@ def test_pdf_preserves_unicode_and_ascii_minus_signs_in_bidi():
 
 def test_app_version_bumped_to_130():
     app_py = (BACKEND / "app.py").read_text(encoding="utf-8")
-    ver_match = re.search(r'version="(\d+\.\d+\.\d+)"', app_py)
-    assert ver_match is not None and ver_match.group(1) == "1.3.0"
+    ver_match = re.search(r'version="(\d+)\.(\d+)\.(\d+)"', app_py)
+    assert ver_match is not None and tuple(int(g) for g in ver_match.groups()) >= (1, 3, 0)

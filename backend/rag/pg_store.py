@@ -324,7 +324,7 @@ def _build_or_tsquery(query_text: str) -> tuple[str, list[str]]:
 
 def _build_snippet(content: str, query_text: str, max_chars: int = _SNIPPET_MAX_CHARS) -> str:
     """Return a verbatim slice of content centered on the densest cluster of matched query terms."""
-    text = content or ""
+    text = _clean_pg_text(content or "")
     if len(text) <= max_chars or not (query_text or "").strip():
         return text[:max_chars] if len(text) > max_chars else text
 
@@ -389,8 +389,9 @@ def _pg_vector(vec: Sequence[float]) -> str:
 
 
 def _clean_pg_text(value: str) -> str:
-    """PostgreSQL TEXT/tsvector reject embedded NUL (0x00) bytes emitted by some PDF CMaps."""
-    return (value or "").replace("\x00", "")
+    """Strip NUL (0x00), DEL (0x7F), and non-printable control chars while preserving \\n and \\t."""
+    from .arabic_normalize import strip_control_chars
+    return strip_control_chars(value or "")
 
 
 def _norm(text: str) -> str:

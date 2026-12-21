@@ -298,7 +298,7 @@ def current_user(request: Request) -> CurrentUser:
 # --------------------------------------------------------------------------
 app = FastAPI(
     title="Wosol AI — وصول · Enterprise AI Platform",
-    version="1.3.0",
+    version="1.3.1",
     description="عقود: contracts/openapi.yaml · الضوابط: security/GUARDRAILS.md",
 )
 
@@ -1259,7 +1259,7 @@ def reindex_document(document_id: str, user: CurrentUser = Depends(current_user)
             "message": "المستند لا يحتوي مقاطع نصية قابلة لإعادة الفهرسة؛ يرجى إعادة رفع الملف الأصلي.",
         })
 
-    from rag.arabic_normalize import index_text
+    from rag.arabic_normalize import embedding_text
     from rag.pg_store import EmbeddingModelMismatch, IndexSpec, format_embedding_mismatch
     from rag.ports import Chunk
 
@@ -1272,7 +1272,7 @@ def reindex_document(document_id: str, user: CurrentUser = Depends(current_user)
     try:
         spec.assert_matches(embedder.model_id, embedder.dim)
         vectors = embedder.embed_documents(
-            [index_text(r["content"]) for r in chunk_rows], tenant_id=user.tenant_id,
+            [embedding_text(r["content"]) for r in chunk_rows], tenant_id=user.tenant_id,
         )
     except EmbeddingModelMismatch as exc:
         mismatch_msg, mismatch_reason = format_embedding_mismatch(exc)

@@ -23,6 +23,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Sequence
 
+from rag.arabic_normalize import strip_control_chars
+
 ARABIC_FONT_CANDIDATES = (
     "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
     "/usr/share/fonts/truetype/noto/NotoSansArabic-Regular.ttf",
@@ -88,7 +90,7 @@ def _format_cost_egp(value: float) -> str:
 
 def _truncate_at_word(value: Any, limit: int) -> str:
     """Truncate only at whitespace; never leave a partial word in an export."""
-    text = "" if value is None else str(value)
+    text = strip_control_chars("" if value is None else str(value))
     if len(text) <= limit:
         return text
 
@@ -133,7 +135,7 @@ def to_xlsx(bundle: ExportBundle) -> bytes:
     ws.merge_cells(start_row=1, start_column=1, end_row=1, end_column=ncols)
     ws["A1"].alignment = Alignment(horizontal="right")
 
-    ws["A2"] = bundle.title
+    ws["A2"] = strip_control_chars(bundle.title)
     ws["A2"].font = Font(bold=True, size=15, color="1F4E79")
     ws.merge_cells(start_row=2, start_column=1, end_row=2, end_column=ncols)
     ws["A2"].alignment = Alignment(horizontal="right")
@@ -191,7 +193,7 @@ def to_xlsx(bundle: ExportBundle) -> bytes:
         ("رقم سجل التدقيق", bundle.audit_seq if bundle.audit_seq is not None else "—"),
         ("تجزئة سجل التدقيق", bundle.audit_hash or "—"),
         ("تكلفة الاستعلام (ج.م)", _format_cost_egp(bundle.cost_egp)),
-        ("الإجابة", bundle.answer),
+        ("الإجابة", strip_control_chars(bundle.answer)),
     ]
     if bundle.message_id:
         rows.append(("معرّف الرسالة", bundle.message_id))
@@ -378,7 +380,7 @@ _LTR_NUMERAL_TRANSLATION = str.maketrans("٠١٢٣٤٥٦٧٨٩٬٫\u2212\ufe63\u
 
 def _pdf_text(value: Any) -> str:
     """Escape text and render UUIDs, dates, hashes, codes, and numeric runs atomically in LTR."""
-    raw = "" if value is None else str(value)
+    raw = strip_control_chars("" if value is None else str(value))
     raw = re.sub(r"(?<=[0-9٠-٩])\s*(ج\.م)", r" \1", raw)
     parts: list[str] = []
     offset = 0

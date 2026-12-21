@@ -17,6 +17,7 @@ import os
 import re
 from dataclasses import dataclass
 
+from .arabic_normalize import strip_control_chars
 from .ports import DocumentParser, ParsedDocument, ParsedPage
 
 MIN_TEXT_PER_PAGE = 40          # أقل من ذلك = صفحة مصوّرة/فارغة
@@ -199,7 +200,7 @@ class TextPdfParser:
 
         for idx, page in enumerate(reader.pages[:MAX_PAGES], start=1):
             try:
-                text = (page.extract_text() or "").replace("\x00", "").strip()
+                text = strip_control_chars(page.extract_text() or "").strip()
             except Exception:  # noqa: BLE001
                 text = ""
             quality_issue = assess_pdf_text_quality(text) if len(text) >= MIN_TEXT_PER_PAGE else None
@@ -250,7 +251,7 @@ class TextPdfParser:
                             )
                             warnings.extend(pw)
                             if t:
-                                t_clean = t.replace("\x00", "").strip()
+                                t_clean = strip_control_chars(t).strip()
                                 if t_clean:
                                     chunk_texts.append(t_clean)
                                     page_confs.append(conf)

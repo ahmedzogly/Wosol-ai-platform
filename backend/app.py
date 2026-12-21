@@ -280,7 +280,7 @@ def current_user(request: Request) -> CurrentUser:
 # --------------------------------------------------------------------------
 app = FastAPI(
     title="Wosol AI — وصول · Enterprise AI Platform",
-    version="1.1.2",
+    version="1.1.3",
     description="عقود: contracts/openapi.yaml · الضوابط: security/GUARDRAILS.md",
 )
 
@@ -953,10 +953,18 @@ async def upload_document(
     status_: str = Form("active", alias="status"),
     user: CurrentUser = Depends(current_user),
 ) -> dict[str, Any]:
-    """رفع وفهرسة على CPU: PDF نصي / DOCX / XLSX / CSV / TXT — مع وسوم ACL وحوكمة إصدار."""
+    """رفع وفهرسة على CPU: PDF نصي / DOCX / XLSX / XLS / CSV / TSV / TXT / MD — بتحليل واحد ووسوم ACL وحوكمة إصدار."""
     from datetime import date as _date
 
-    from rag.ingest_api import IngestRejected, extract
+    from rag.ingest_api import (
+        MAX_UPLOAD_MB,
+        IngestRejected,
+        _assert_pdf_header,
+        extract,
+        extracted_to_parsed,
+        validate_upload_header,
+    )
+    from rag.parsers import TextPdfParser
 
     if status_ not in ("active", "superseded"):
         raise HTTPException(status_code=400, detail={"code": "BAD_STATUS",
@@ -982,22 +990,48 @@ async def upload_document(
         raise HTTPException(status_code=403, detail={
             "code": "ACL_ESCALATION", "message": "لا تملك صلاحية وسم المستند بهذه الأقسام"})
 
-    from rag.ingest_api import MAX_UPLOAD_MB
     payload = await file.read(MAX_UPLOAD_MB * 1024 * 1024 + 1)
     if len(payload) > MAX_UPLOAD_MB * 1024 * 1024:
         raise HTTPException(status_code=400, detail={
             "code": "FILE_TOO_LARGE", "message": f"حجم الملف يتجاوز الحد المسموح ({MAX_UPLOAD_MB} ميجابايت)"})
+    filename = file.filename or "ملف"
+    content_type = file.content_type or ""
     extracted_warnings: list[str] = []
-    is_pdf = (file.filename or "").lower().endswith(".pdf") or (file.content_type or "").lower() == "application/pdf"
+    parsed_doc = None
     try:
-        extracted = extract(payload, file.filename or "ملف", mime_type=file.content_type or "")
-        extracted_warnings = list(extracted.warnings)
-    except IngestRejected as exc:
-        # Allow scanned PDFs (no text layer) to enter STATE.rag.ingest for local OCR / vision_ocr.
-        if is_pdf and "لا يوجد نص كافٍ" in str(exc) and getattr(STATE.rag, "ocr", None) is not None:
-            extracted_warnings = [str(exc)]
+        ext = validate_upload_header(payload, filename, mime_type=content_type)
+        if ext == "pdf":
+            import io as _io
+            from pypdf import PdfReader
+            from pypdf.errors import FileNotDecryptedError
+
+            _assert_pdf_header(payload)
+            try:
+                reader = PdfReader(_io.BytesIO(payload))
+                if reader.is_encrypted and reader.decrypt("") == 0:
+                    raise IngestRejected("ملف PDF مشفّر بكلمة مرور — أزل الحماية ثم أعد الرفع")
+            except IngestRejected:
+                raise
+            except FileNotDecryptedError as exc:
+                raise IngestRejected("ملف PDF مشفّر بكلمة مرور — أزل الحماية ثم أعد الرفع") from exc
+            except Exception as exc:  # noqa: BLE001
+                raise IngestRejected(f"تعذّر قراءة PDF: {type(exc).__name__}") from exc
+            # Parse PDF once with OCR backend wired so scanned/hybrid PDFs never trigger a second PdfReader pass.
+            parsed_doc = TextPdfParser(ocr=getattr(STATE.rag, "ocr", None)).parse(
+                payload, filename, content_type or "application/pdf", tenant_id=user.tenant_id
+            )
+            extracted_warnings = list(parsed_doc.warnings or [])
+            total_chars = sum(len(p.text) for p in parsed_doc.pages)
+            if total_chars < 40 and getattr(STATE.rag, "ocr", None) is None:
+                raise IngestRejected(
+                    f"لا يوجد نص كافٍ في الملف ({total_chars} حرفاً) — قد يكون مصوّراً أو محمياً؛ راجع الملف قبل الرفع"
+                )
         else:
-            raise HTTPException(status_code=400, detail={"code": exc.code, "message": str(exc)}) from exc
+            extracted = extract(payload, filename, mime_type=content_type)
+            extracted_warnings = list(extracted.warnings)
+            parsed_doc = extracted_to_parsed(extracted, mime_type=content_type)
+    except IngestRejected as exc:
+        raise HTTPException(status_code=400, detail={"code": exc.code, "message": str(exc)}) from exc
 
     effective = None
     if effective_date:
@@ -1014,7 +1048,7 @@ async def upload_document(
             action = f"{action}:{failure_code}"
         fields = STATE._audit_fields({
             "action": action, "tenant_id": user.tenant_id,
-            "filename": file.filename or "ملف",
+            "filename": filename,
             "reason": failure_code or type(exc).__name__,
         })
         STATE.ledger.append(**fields)
@@ -1024,8 +1058,13 @@ async def upload_document(
     from rag.pg_store import EmbeddingModelMismatch
 
     try:
-        rec = STATE.rag.ingest(payload, filename=file.filename or "ملف", tenant_id=user.tenant_id,
-                               acl_tags=resource_tags)
+        rec = STATE.rag.ingest(
+            payload,
+            filename=filename,
+            tenant_id=user.tenant_id,
+            acl_tags=resource_tags,
+            parsed_doc=parsed_doc,
+        )
     except PolicyViolation as exc:
         code = exc.code
         status_code = 429 if code == "BUDGET_EXCEEDED" else 503
@@ -1069,7 +1108,7 @@ async def upload_document(
             "message": getattr(rec, "error", "فشل غير معروف")})
 
     doc_id = rec.id
-    all_warnings = list(getattr(rec, "warnings", None) or extracted_warnings)
+    all_warnings = list(dict.fromkeys([*extracted_warnings, *(getattr(rec, "warnings", None) or [])]))
     if getattr(rec, "ocr_used", False):
         STATE.ledger.append(**STATE._audit_fields({
             "action": "document.ocr.used", "tenant_id": user.tenant_id,

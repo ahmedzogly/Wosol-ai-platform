@@ -1,4 +1,5 @@
 import "./styles.css";
+import { renderMarkdown } from "./markdown";
 import {
   ApiError, ROLES, api, getRole, setAccessToken, setDemoAuthEnabled, setRole,
   type AuditEntry, type BudgetStatus, type ChatDone, type ConversationSummary,
@@ -232,7 +233,11 @@ function renderSources(sources: SearchHit[]): void {
 
 function renderTurn(turn: ChatTurn): HTMLElement {
   const node = el("div", { className: `msg ${turn.role}` });
-  node.textContent = turn.text || "\u2026";
+  if (turn.role === "assistant") {
+    renderMarkdown(node, turn.text);
+  } else {
+    node.textContent = turn.text || "\u2026";
+  }
   chatLog.appendChild(node);
   chatLog.scrollTop = chatLog.scrollHeight;
   return node;
@@ -339,7 +344,7 @@ async function send(): Promise<void> {
       } else if (eventName === "token") {
         setStreamStatus("جارٍ البث الحي…", "streaming");
         answer += String(data.text ?? "");
-        bubble.textContent = answer;
+        renderMarkdown(bubble, answer);
       } else if (eventName === "citation") {
         sources.push({
           chunk_id: String(data.chunk_id ?? ""), document_id: String(data.document_id ?? ""),
@@ -352,7 +357,7 @@ async function send(): Promise<void> {
         const done = data as unknown as ChatDone;
         const finalAnswer = done.answer || answer;
         if (done.conversation_id) activeConversationId = done.conversation_id;
-        bubble.textContent = finalAnswer;
+        renderMarkdown(bubble, finalAnswer);
         renderSources(sources);
         if (finalAnswer.trim() && (sources.length > 0 || done.message_id)) {
           exportAnswer = finalAnswer;
@@ -530,7 +535,7 @@ $("#upload-form").addEventListener("submit", async (event) => {
   event.preventDefault();
   const fileInput = $<HTMLInputElement>("#upload-file");
   const status = $("#upload-result");
-  const setUploadStatus = (message: string, kind: "success" | "error") => {
+  const setUploadStatus = (message: string, kind: "success" | "warn" | "error") => {
     status.textContent = message;
     status.className = `upload-result ${kind}`;
   };
@@ -546,7 +551,16 @@ $("#upload-form").addEventListener("submit", async (event) => {
   try {
     const result = await api.uploadDocument(file, departments, $<HTMLInputElement>("#upload-date").value);
     const labels = result.departments.map((code) => uploadDepartmentLabels[code] ?? code).join("، ");
-    setUploadStatus(`تم رفع «${result.filename}» وفهرسته (${formatChunkCount(result.chunks)}) للأقسام: ${labels}`, "success");
+    const warnings = Array.isArray(result.warnings) ? result.warnings.filter(Boolean) : [];
+    const ocrSuffix = result.ocr_used
+      ? ` · OCR${result.ocr_confidence != null ? ` (${Math.round(result.ocr_confidence * 100)}%)` : ""}`
+      : "";
+    const summary = `تم رفع «${result.filename}» وفهرسته (${formatChunkCount(result.chunks)})${ocrSuffix} للأقسام: ${labels}`;
+    if (warnings.length) {
+      setUploadStatus(`${summary} — تنبيهات: ${warnings.join(" · ")}`, "warn");
+    } else {
+      setUploadStatus(summary, "success");
+    }
     fileInput.value = "";
     uploadDepartmentInputs.forEach((input) => { input.checked = false; });
     renderUploadDepartmentSummary();
@@ -673,7 +687,9 @@ async function loadRouting(): Promise<void> {
   const labels: Record<string, string> = {
     chat_reasoning: "تحليل واستدلال",
     chat_fast: "محادثة سريعة",
+    vision_ocr: "رؤية واستخراج نص (OCR)",
     embedding: "تضمين عربي",
+    rerank: "إعادة ترتيب النتائج",
   };
   try {
     const routes: ModelRoute[] = await api.routes();

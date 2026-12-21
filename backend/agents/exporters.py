@@ -199,6 +199,35 @@ def to_xlsx(bundle: ExportBundle) -> bytes:
 # ===========================================================================
 # 2) PDF عربي
 # ===========================================================================
+def _is_duplicate_sources_table(bundle: ExportBundle) -> bool:
+    """True when bundle.rows mirrors bundle.sources (avoids two consecutive Sources sections in PDF)."""
+    if not bundle.sources or not bundle.rows:
+        return False
+    cols = [str(c).strip() for c in (bundle.columns or [])]
+    if len(cols) < 3:
+        return False
+    joined_cols = " ".join(cols).casefold()
+    looks_like_sources_cols = ("المستند" in joined_cols or "filename" in joined_cols) and (
+        "الصفحة" in joined_cols or "page" in joined_cols
+    )
+    if not looks_like_sources_cols:
+        return False
+    if len(bundle.rows) != len(bundle.sources):
+        return False
+    # Identify column indices dynamically.
+    fn_idx = next((i for i, c in enumerate(cols) if "المستند" in c or "filename" in c.casefold()), -1)
+    pg_idx = next((i for i, c in enumerate(cols) if "الصفحة" in c or "page" in c.casefold()), -1)
+    if fn_idx < 0:
+        return False
+    for row, src in zip(bundle.rows, bundle.sources):
+        if fn_idx >= len(row) or str(row[fn_idx] or "").strip() != str(src.get("filename") or "").strip():
+            return False
+        if pg_idx >= 0 and pg_idx < len(row):
+            if str(row[pg_idx] if row[pg_idx] is not None else "").strip() != str(src.get("page") if src.get("page") is not None else "").strip():
+                return False
+    return True
+
+
 def _html(bundle: ExportBundle) -> str:
     font = _font_path()
     if not font:
@@ -217,37 +246,71 @@ def _html(bundle: ExportBundle) -> str:
         f"<li><b>{_pdf_text(s.get('filename', ''))}</b> — ص{_pdf_text(s.get('page', '?'))} · "
         f"{_pdf_text(_truncate_at_word(s.get('snippet', ''), 220))}</li>" for s in bundle.sources
     ) or "<li>لا مصادر مرافقة</li>"
-    stamp = (f"سجل التدقيق: #{bundle.audit_seq} · {bundle.audit_hash[:24]}…"
-             if bundle.audit_hash else "ختم التدقيق: غير متاح")
+
+    if _is_duplicate_sources_table(bundle):
+        tables_and_sources_html = f"<h3>المصادر</h3><table><thead><tr>{head_html}</tr></thead><tbody>{rows_html}</tbody></table>"
+    else:
+        tables_and_sources_html = (
+            f"<table><thead><tr>{head_html}</tr></thead><tbody>{rows_html}</tbody></table>"
+            f"<h3>المصادر</h3><ul>{src_rows}</ul>"
+        )
+
+    stamp_parts: list[str] = []
+    if bundle.audit_hash:
+        seq_html = _ltr_bdi(str(bundle.audit_seq if bundle.audit_seq is not None else "—"))
+        stamp_parts.append(f"سجل التدقيق: #{seq_html} · {_ltr_bdi(bundle.audit_hash[:24] + '…')}")
+    else:
+        stamp_parts.append("ختم التدقيق: غير متاح")
     if bundle.message_id:
-        stamp += f" · رسالة: {bundle.message_id}"
+        stamp_parts.append(f"رسالة: {_ltr_bdi(bundle.message_id)}")
     if bundle.content_sha256:
-        stamp += f" · SHA-256: {bundle.content_sha256[:24]}…"
+        stamp_parts.append(f"SHA-256: {_ltr_bdi(bundle.content_sha256[:24] + '…')}")
+    stamp_html = " · ".join(stamp_parts)
+
+    meta_html = (
+        f"المستأجر: {_ltr_bdi(bundle.tenant_id)} · "
+        f"بواسطة: {_ltr_bdi(bundle.generated_by)} · "
+        f"التاريخ: <bdi dir=\"ltr\" style=\"unicode-bidi:isolate\">{_esc(bundle.generated_at.strftime('%Y-%m-%d %H:%M'))}</bdi> UTC · "
+        f"تكلفة الاستعلام: {_pdf_text(f'{_format_cost_egp(bundle.cost_egp)} ج.م')}"
+    )
+    answer_html = _render_markdown_pdf(bundle.answer)
+
     return f"""<!doctype html><html dir="rtl" lang="ar"><head><meta charset="utf-8">
 <style>
 {font_face}
 @page {{ size: A4; margin: 18mm 16mm; }}
-body {{ font-family: 'Arabic', 'DejaVu Sans', sans-serif; font-size: 11.5pt; color:#1b1b1b; }}
+body {{ font-family: 'Arabic', 'DejaVu Sans', sans-serif; font-size: 11.5pt; color:#1b1b1b; line-height:1.55; }}
 h1 {{ font-size: 17pt; color:#1F4E79; border-bottom:2px solid #1F4E79; padding-bottom:6px; }}
 .letterhead {{ font-size:10pt; color:#1F4E79; letter-spacing:.2px;
   border-bottom:1px solid #B7C9DB; padding-bottom:4px; margin-bottom:10px; }}
 .meta {{ font-size:9.5pt; color:#555; margin-bottom:12px; }}
-.answer {{ background:#F2F7FB; border-right:4px solid #1F4E79; padding:10px 12px; margin:12px 0; white-space:pre-wrap; }}
+.answer {{ background:#F2F7FB; border-right:4px solid #1F4E79; padding:10px 14px; margin:12px 0; white-space:normal; }}
+.answer p {{ margin:0 0 8px; }}
+.answer p:last-child {{ margin-bottom:0; }}
+.answer h2, .answer h3, .answer h4 {{ color:#1F4E79; margin:10px 0 6px; border:0; padding:0; }}
+.answer h2 {{ font-size:13pt; }}
+.answer h3 {{ font-size:11.8pt; }}
+.answer h4 {{ font-size:11pt; }}
+.answer ul, .answer ol {{ margin:4px 0 8px; padding-right:20px; }}
+.answer li {{ margin:2px 0; }}
+.answer pre {{ background:#eaf1f7; border:1px solid #c7d6e4; border-radius:4px; padding:8px 10px; direction:ltr; text-align:left; white-space:pre-wrap; overflow-wrap:anywhere; font-size:9.5pt; }}
+.answer code {{ background:#eaf1f7; padding:1px 4px; border-radius:3px; font-size:9.8pt; direction:ltr; unicode-bidi:isolate; font-family:'DejaVu Sans Mono', monospace; }}
+.answer pre code {{ background:transparent; padding:0; }}
+.answer hr {{ border:0; border-top:1px solid #c7d6e4; margin:10px 0; }}
+.answer a {{ color:#1F4E79; text-decoration:underline; }}
 table {{ width:100%; border-collapse:collapse; margin:10px 0; }}
-th {{ background:#1F4E79; color:#fff; padding:6px; font-size:10.5pt; }}
+th {{ background:#1F4E79; color:#fff; padding:6px; font-size:10.5pt; text-align:right; }}
 td {{ border:1px solid #B7C9DB; padding:6px; text-align:right; }}
 bdi {{ direction:ltr; unicode-bidi:isolate; }}
 ul {{ padding-right:18px; }}
-.stamp {{ margin-top:18px; font-size:9pt; color:#666; border-top:1px dashed #bbb; padding-top:6px; }}
+.stamp {{ margin-top:18px; font-size:8.6pt; color:#666; border-top:1px dashed #bbb; padding-top:6px; line-height:1.6; }}
 </style></head><body>
 <div class="letterhead">{_esc(REPORT_LETTERHEAD)}</div>
 <h1>{_pdf_text(bundle.title)}</h1>
-<div class="meta">المستأجر: {_pdf_text(bundle.tenant_id)} · بواسطة: {_pdf_text(bundle.generated_by)} ·
-التاريخ: <bdi dir="ltr" style="unicode-bidi:isolate">{_esc(bundle.generated_at.strftime('%Y-%m-%d %H:%M'))}</bdi> UTC · تكلفة الاستعلام: {_pdf_text(f'{_format_cost_egp(bundle.cost_egp)} ج.م')}</div>
-<div class="answer">{_pdf_text(bundle.answer)}</div>
-<table><thead><tr>{head_html}</tr></thead><tbody>{rows_html}</tbody></table>
-<h3>المصادر</h3><ul>{src_rows}</ul>
-<div class="stamp">{_pdf_text(stamp)}</div>
+<div class="meta">{meta_html}</div>
+<div class="answer">{answer_html}</div>
+{tables_and_sources_html}
+<div class="stamp">{stamp_html}</div>
 </body></html>"""
 
 
@@ -256,28 +319,187 @@ def _esc(value: Any) -> str:
     return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
 
-_NUMERIC_AMOUNT = re.compile(
-    r"(?<![\w])[-+]?(?:[0-9٠-٩]+(?:[.,٬٫][0-9٠-٩]+)*)(?:\s*%)?",
+def _esc_attr(value: Any) -> str:
+    return _esc(value).replace('"', "&quot;").replace("'", "&#39;")
+
+
+def _ltr_bdi(value: Any) -> str:
+    return f'<bdi dir="ltr" style="display: inline-block; direction: ltr; unicode-bidi: isolate">{_esc(value)}</bdi>'
+
+
+_LTR_TOKEN = re.compile(
+    r"(?P<uuid>\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b)"
+    r"|(?P<iso_dt>\b\d{4}[-/]\d{2}[-/]\d{2}(?:[T\s]\d{2}:\d{2}(?::\d{2})?(?:Z|[+-]\d{2}:\d{2})?)?\b)"
+    r"|(?P<dmy_dt>\b\d{1,2}[-/]\d{1,2}[-/]\d{4}\b)"
+    r"|(?P<hex>(?<![\w])(?=[0-9a-fA-F]*\d)[0-9a-fA-F]{16,64}(?:…|\.\.\.)?(?![\w]))"
+    r"|(?P<code_id>\b[A-Za-z][A-Za-z0-9._-]*(?:-[A-Za-z0-9._-]+)+(?:\.[A-Za-z0-9]+)?\b)"
+    r"|(?P<num>(?<![\w\-])[-+]?(?:[0-9٠-٩]+(?:[.,٬٫][0-9٠-٩]+)*)(?:\s*%)?)",
     re.IGNORECASE,
 )
 _LTR_NUMERAL_TRANSLATION = str.maketrans("٠١٢٣٤٥٦٧٨٩٬٫", "0123456789,.")
 
 
 def _pdf_text(value: Any) -> str:
-    """Escape text and render numeric runs in an isolated, unambiguous LTR form."""
+    """Escape text and render UUIDs, dates, hashes, codes, and numeric runs atomically in LTR."""
     raw = "" if value is None else str(value)
     raw = re.sub(r"(?<=[0-9٠-٩])\s*(ج\.م)", r" \1", raw)
     parts: list[str] = []
     offset = 0
-    for match in _NUMERIC_AMOUNT.finditer(raw):
+    for match in _LTR_TOKEN.finditer(raw):
         parts.append(_esc(raw[offset:match.start()]))
-        # Arabic-Indic digits and separators are transliterated only in PDF output;
-        # the actual value is preserved while readers and extractors keep LTR order.
-        numeric = match.group().translate(_LTR_NUMERAL_TRANSLATION)
-        parts.append(f'<bdi dir="ltr" style="display: inline-block; direction: ltr; unicode-bidi: isolate">{_esc(numeric)}</bdi>')
+        token = match.group()
+        if match.group("num"):
+            token = token.translate(_LTR_NUMERAL_TRANSLATION)
+        parts.append(_ltr_bdi(token))
         offset = match.end()
     parts.append(_esc(raw[offset:]))
     return "".join(parts)
+
+
+_INLINE_MD_RE = re.compile(
+    r"(?P<code>`[^`\n]+`)"
+    r"|(?P<link>\[(?P<label>[^\]\n]+)\]\((?P<url>(?:[^()\s]+|\([^()\s]*\))+)\))"
+    r"|(?P<bold>\*\*(?=\S)(.+?)(?<=\S)\*\*|__(?=\S)(.+?)(?<=\S)__)"
+    r"|(?P<italic>(?<!\*)\*(?=\S)([^*\n]+?)(?<=\S)\*(?!\*))",
+)
+_SAFE_URL_RE = re.compile(r"^https?://[^\s<>\"']+$", re.IGNORECASE)
+_MD_TABLE_SEP_RE = re.compile(r"^\s*\|?\s*:?-{2,}:?\s*(?:\|\s*:?-{2,}:?\s*)+\|?\s*$")
+_MD_HEADING_RE = re.compile(r"^(#{1,6})\s+(.+)$")
+_MD_UL_RE = re.compile(r"^\s*[-*•]\s+(.+)$")
+_MD_OL_RE = re.compile(r"^\s*(?:\*\*)?(\d+)[.)](?:\*\*)?\s+(.+)$")
+_MD_HR_RE = re.compile(r"^\s*(?:---+|\*\*\*+)\s*$")
+
+
+def _render_inline_md_pdf(text: str) -> str:
+    parts: list[str] = []
+    offset = 0
+    for match in _INLINE_MD_RE.finditer(text):
+        parts.append(_pdf_text(text[offset:match.start()]))
+        if match.group("code"):
+            inner = match.group("code")[1:-1]
+            parts.append(f'<code dir="ltr">{_esc(inner)}</code>')
+        elif match.group("link"):
+            label = match.group("label")
+            url = match.group("url")
+            if _SAFE_URL_RE.match(url):
+                parts.append(f'<a href="{_esc_attr(url)}">{_render_inline_md_pdf(label)}</a>')
+            else:
+                parts.append(_render_inline_md_pdf(label))
+        elif match.group("bold"):
+            raw_b = match.group("bold")
+            inner = raw_b[2:-2]
+            parts.append(f"<strong>{_render_inline_md_pdf(inner)}</strong>")
+        elif match.group("italic"):
+            inner = match.group("italic")[1:-1]
+            parts.append(f"<em>{_render_inline_md_pdf(inner)}</em>")
+        offset = match.end()
+    parts.append(_pdf_text(text[offset:]))
+    return "".join(parts)
+
+
+def _split_md_row(line: str) -> list[str]:
+    stripped = line.strip()
+    if stripped.startswith("|"):
+        stripped = stripped[1:]
+    if stripped.endswith("|"):
+        stripped = stripped[:-1]
+    return [cell.strip() for cell in stripped.split("|")]
+
+
+def _render_markdown_pdf(text: str) -> str:
+    """Strict, escape-first Markdown subset renderer for WeasyPrint PDF (zero XSS)."""
+    lines = (text or "").replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    out: list[str] = []
+    i = 0
+    n = len(lines)
+    while i < n:
+        line = lines[i]
+        stripped = line.strip()
+        if not stripped:
+            i += 1
+            continue
+        # Fenced code block
+        if stripped.startswith("```"):
+            code_lines: list[str] = []
+            i += 1
+            while i < n and not lines[i].strip().startswith("```"):
+                code_lines.append(lines[i])
+                i += 1
+            if i < n:
+                i += 1
+            out.append(f'<pre dir="ltr"><code>{_esc(chr(10).join(code_lines))}</code></pre>')
+            continue
+        # Horizontal rule
+        if _MD_HR_RE.match(line):
+            out.append("<hr />")
+            i += 1
+            continue
+        # Heading
+        hm = _MD_HEADING_RE.match(stripped)
+        if hm:
+            lvl = min(max(len(hm.group(1)), 2), 4)
+            out.append(f"<h{lvl}>{_render_inline_md_pdf(hm.group(2).strip())}</h{lvl}>")
+            i += 1
+            continue
+        # Markdown table
+        if "|" in line and i + 1 < n and _MD_TABLE_SEP_RE.match(lines[i + 1]):
+            headers = _split_md_row(line)
+            i += 2
+            body_rows: list[list[str]] = []
+            while i < n and "|" in lines[i] and lines[i].strip():
+                body_rows.append(_split_md_row(lines[i]))
+                i += 1
+            thead = "".join(f"<th>{_render_inline_md_pdf(h)}</th>" for h in headers)
+            tbody = "".join(
+                "<tr>" + "".join(f"<td>{_render_inline_md_pdf(c)}</td>" for c in r) + "</tr>"
+                for r in body_rows
+            )
+            out.append(f"<table><thead><tr>{thead}</tr></thead><tbody>{tbody}</tbody></table>")
+            continue
+        # Unordered list
+        if _MD_UL_RE.match(line):
+            items: list[str] = []
+            while i < n:
+                um = _MD_UL_RE.match(lines[i])
+                if not um:
+                    break
+                items.append(f"<li>{_render_inline_md_pdf(um.group(1))}</li>")
+                i += 1
+            out.append("<ul>" + "".join(items) + "</ul>")
+            continue
+        # Ordered list
+        if _MD_OL_RE.match(line):
+            items = []
+            start_num = int(_MD_OL_RE.match(line).group(1))  # type: ignore[union-attr]
+            while i < n:
+                om = _MD_OL_RE.match(lines[i])
+                if not om:
+                    break
+                items.append(f"<li>{_render_inline_md_pdf(om.group(2))}</li>")
+                i += 1
+            start_attr = f' start="{start_num}"' if start_num != 1 else ""
+            out.append(f"<ol{start_attr}>" + "".join(items) + "</ol>")
+            continue
+        # Paragraph
+        para_lines: list[str] = []
+        while i < n:
+            cur = lines[i]
+            cur_s = cur.strip()
+            if (
+                not cur_s
+                or cur_s.startswith("```")
+                or _MD_HR_RE.match(cur)
+                or _MD_HEADING_RE.match(cur_s)
+                or _MD_UL_RE.match(cur)
+                or _MD_OL_RE.match(cur)
+                or ("|" in cur and i + 1 < n and _MD_TABLE_SEP_RE.match(lines[i + 1]))
+            ):
+                break
+            para_lines.append(_render_inline_md_pdf(cur_s))
+            i += 1
+        if para_lines:
+            out.append("<p>" + "<br />".join(para_lines) + "</p>")
+    return "".join(out) or "<p></p>"
 
 
 def to_pdf(bundle: ExportBundle) -> tuple[bytes, str]:

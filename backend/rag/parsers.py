@@ -146,8 +146,13 @@ class PlainTextParser:
     name: str = "plain"
 
     def parse(self, data: bytes, filename: str, mime_type: str) -> ParsedDocument:
-        text = data.decode("utf-8", errors="replace")
-        return ParsedDocument(pages=[ParsedPage(page=1, text=text)], mime_type=mime_type or "text/plain")
+        from .ingest_api import decode_arabic_text
+
+        text, _encoding = decode_arabic_text(data, context="النصي")
+        return ParsedDocument(
+            pages=[ParsedPage(page=1, text=text.strip(), section_path="صفحة 1")],
+            mime_type=mime_type or "text/plain",
+        )
 
 
 @dataclass
@@ -184,30 +189,40 @@ class XlsxParser:
     name: str = "xlsx"
 
     def parse(self, data: bytes, filename: str, mime_type: str) -> ParsedDocument:
-        try:
-            import openpyxl
-        except ImportError as exc:  # pragma: no cover
-            raise ParserUnavailable("openpyxl is not installed") from exc
-        wb = openpyxl.load_workbook(io.BytesIO(data), read_only=True, data_only=True)
-        pages: list[ParsedPage] = []
-        for i, ws in enumerate(wb.worksheets, start=1):
-            lines, tables = [], []
-            for row in ws.iter_rows(values_only=True):
-                cells = ["" if v is None else str(v) for v in row]
-                if any(c.strip() for c in cells):
-                    lines.append(" | ".join(cells))
-                    tables.append([cells])
-            sheet_title = str(ws.title or f"Sheet{i}")
-            pages.append(ParsedPage(
-                page=i,
-                text="\n".join(lines),
-                tables=tables or None,
-                section_path=f"ورقة {i}: {sheet_title}",
-                location_meta={"kind": "xlsx_sheet", "sheet_index": i, "sheet_name": sheet_title},
-            ))
-        wb.close()
-        return ParsedDocument(pages=pages, mime_type=mime_type or
-                              "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+        from .ingest_api import _extract_xlsx, extracted_to_parsed
+
+        return extracted_to_parsed(
+            _extract_xlsx(data, filename),
+            mime_type=mime_type or "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        )
+
+
+@dataclass
+class XlsParser:
+    name: str = "xls"
+
+    def parse(self, data: bytes, filename: str, mime_type: str) -> ParsedDocument:
+        from .ingest_api import _extract_xls, extracted_to_parsed
+
+        return extracted_to_parsed(
+            _extract_xls(data, filename),
+            mime_type=mime_type or "application/vnd.ms-excel",
+        )
+
+
+@dataclass
+class DelimitedParser:
+    name: str = "delimited"
+    ext: str = "csv"
+    forced_delimiter: str | None = None
+
+    def parse(self, data: bytes, filename: str, mime_type: str) -> ParsedDocument:
+        from .ingest_api import _extract_delimited, extracted_to_parsed
+
+        return extracted_to_parsed(
+            _extract_delimited(data, filename, ext=self.ext, forced_delimiter=self.forced_delimiter),
+            mime_type=mime_type or ("text/tab-separated-values" if self.ext == "tsv" else "text/csv"),
+        )
 
 
 def detect_mime(filename: str, fallback: str = "") -> str:
@@ -216,6 +231,9 @@ def detect_mime(filename: str, fallback: str = "") -> str:
         ".pdf": "application/pdf",
         ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
         ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        ".xls": "application/vnd.ms-excel",
+        ".csv": "text/csv",
+        ".tsv": "text/tab-separated-values",
         ".txt": "text/plain",
         ".md": "text/markdown",
     }.get(ext, fallback or "application/octet-stream")
@@ -229,4 +247,10 @@ def pick_parser(filename: str, mime_type: str, *, ocr: OCRBackend | None = None)
         return DocxParser()
     if mt.endswith("spreadsheetml.sheet"):
         return XlsxParser()
+    if mt == "application/vnd.ms-excel":
+        return XlsParser()
+    if mt == "text/csv":
+        return DelimitedParser(ext="csv")
+    if mt == "text/tab-separated-values":
+        return DelimitedParser(ext="tsv", forced_delimiter="\t")
     return PlainTextParser()

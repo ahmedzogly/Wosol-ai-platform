@@ -28,6 +28,20 @@ class EmbeddingModelMismatch(ValueError):
         self.got = got
 
 
+def format_embedding_mismatch(exc: EmbeddingModelMismatch) -> tuple[str, str]:
+    """يعيد (رسالة عربية غير سرية للمستخدم، وسبب تشخيصي مختصر للسجل والتدقيق)."""
+    exp_model, exp_dim = exc.expected
+    got_model, got_dim = exc.got
+    exp_label = f"{exp_model}/{exp_dim}d"
+    got_label = f"{got_model}/{got_dim}d"
+    message = (
+        "نموذج التضمين أو أبعاده لا تطابق المجموعة المفهرسة "
+        f"(المتوقع: {exp_label}، الفعلي: {got_label})."
+    )
+    reason = f"expected={exp_label};got={got_label}"
+    return message, reason
+
+
 @dataclass(frozen=True)
 class IndexSpec:
     """بصمة الفهرس: النموذج + الأبعاد. تُستخدم للتحقق قبل أي عملية."""

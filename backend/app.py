@@ -13,9 +13,12 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
+import logging
 import os
 import threading
 from typing import Any, AsyncIterator, NoReturn
+
+logger = logging.getLogger(__name__)
 
 from fastapi import (Depends, FastAPI, File, Form, HTTPException, Request,
                      Response, UploadFile)
@@ -280,7 +283,7 @@ def current_user(request: Request) -> CurrentUser:
 # --------------------------------------------------------------------------
 app = FastAPI(
     title="Wosol AI — وصول · Enterprise AI Platform",
-    version="1.2.0",
+    version="1.2.1",
     description="عقود: contracts/openapi.yaml · الضوابط: security/GUARDRAILS.md",
 )
 
@@ -1053,20 +1056,21 @@ async def upload_document(
                 "code": "BAD_DATE", "message": "effective_date يجب أن تكون YYYY-MM-DD"}) from exc
 
     def _raise_ingest_failure(code: str, exc: Exception, status_code: int, message: str,
-                              failure_code: str | None = None) -> NoReturn:
+                              failure_code: str | None = None,
+                              audit_reason: str | None = None) -> NoReturn:
         action = f"document.ingest.failed:{code}"
         if failure_code:
             action = f"{action}:{failure_code}"
         fields = STATE._audit_fields({
             "action": action, "tenant_id": user.tenant_id,
             "filename": filename,
-            "reason": failure_code or type(exc).__name__,
+            "reason": audit_reason or failure_code or type(exc).__name__,
         })
         STATE.ledger.append(**fields)
         raise HTTPException(status_code=status_code, detail={"code": code, "message": message}) from exc
 
     from httpx import HTTPError
-    from rag.pg_store import EmbeddingModelMismatch
+    from rag.pg_store import EmbeddingModelMismatch, format_embedding_mismatch
 
     try:
         rec = STATE.rag.ingest(
@@ -1089,8 +1093,9 @@ async def upload_document(
         _raise_ingest_failure(code, exc, status_code,
                               messages.get(code, f"رُفض تضمين المستند وفق السياسة ({code})."))
     except EmbeddingModelMismatch as exc:
-        _raise_ingest_failure(exc.code, exc, 409,
-                              "نموذج التضمين أو أبعاده لا تطابق المجموعة المفهرسة.")
+        mismatch_msg, mismatch_reason = format_embedding_mismatch(exc)
+        logger.warning("EMBEDDING_MODEL_MISMATCH endpoint=/v1/documents %s", mismatch_reason)
+        _raise_ingest_failure(exc.code, exc, 409, mismatch_msg, audit_reason=mismatch_reason)
     except (HTTPError, OSError) as exc:
         failure_code = provider_failure_code(exc)
         if failure_code.startswith("HTTP_"):
@@ -1235,7 +1240,7 @@ def reindex_document(document_id: str, user: CurrentUser = Depends(current_user)
         })
 
     from rag.arabic_normalize import index_text
-    from rag.pg_store import EmbeddingModelMismatch, IndexSpec
+    from rag.pg_store import EmbeddingModelMismatch, IndexSpec, format_embedding_mismatch
     from rag.ports import Chunk
 
     embedder = STATE.pg.rag._require_embedder()
@@ -1250,9 +1255,11 @@ def reindex_document(document_id: str, user: CurrentUser = Depends(current_user)
             [index_text(r["content"]) for r in chunk_rows], tenant_id=user.tenant_id,
         )
     except EmbeddingModelMismatch as exc:
+        mismatch_msg, mismatch_reason = format_embedding_mismatch(exc)
+        logger.warning("EMBEDDING_MODEL_MISMATCH endpoint=/v1/documents/reindex %s", mismatch_reason)
         raise HTTPException(status_code=409, detail={
             "code": exc.code,
-            "message": "نموذج التضمين أو أبعاده لا تطابق المجموعة المفهرسة.",
+            "message": mismatch_msg,
         }) from exc
     if len(vectors) != len(chunk_rows):
         raise HTTPException(status_code=502, detail={

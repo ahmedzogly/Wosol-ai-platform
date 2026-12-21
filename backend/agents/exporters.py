@@ -369,10 +369,11 @@ _LTR_TOKEN = re.compile(
     r"|(?P<time_tz>\b\d{1,2}:\d{2}(?::\d{2})?(?:\s+(?:UTC|GMT|EET|EEST)|Z)?\b)"
     r"|(?P<hex>(?<![\w])(?=[0-9a-fA-F]*\d)[0-9a-fA-F]{16,64}(?:…|\.\.\.)?(?![\w]))"
     r"|(?P<code_id>\b[A-Za-z][A-Za-z0-9._-]*(?:-[A-Za-z0-9._-]+)+(?:\.[A-Za-z0-9]+)?\b)"
-    r"|(?P<num>(?<![\w\-])[-+]?(?:[0-9٠-٩]+(?:[.,٬٫][0-9٠-٩]+)*)(?:\s*%)?)",
+    r"|(?P<num>(?<![\w\-\u2212\ufe63\uff0d])(?:[\-\u2212\ufe63\uff0d\u2013]|\u2212\s+|\+)?(?:[0-9٠-٩]+(?:[.,٬٫][0-9٠-٩]+)*)(?:\s*%)?)",
     re.IGNORECASE,
 )
-_LTR_NUMERAL_TRANSLATION = str.maketrans("٠١٢٣٤٥٦٧٨٩٬٫", "0123456789,.")
+_MINUS_TRANSLATION = str.maketrans("\u2212\ufe63\uff0d", "---")
+_LTR_NUMERAL_TRANSLATION = str.maketrans("٠١٢٣٤٥٦٧٨٩٬٫\u2212\ufe63\uff0d\u2013", "0123456789,.----")
 
 
 def _pdf_text(value: Any) -> str:
@@ -385,7 +386,7 @@ def _pdf_text(value: Any) -> str:
         parts.append(_esc(raw[offset:match.start()]))
         token = match.group()
         if match.group("num"):
-            token = token.translate(_LTR_NUMERAL_TRANSLATION)
+            token = re.sub(r"^-\s+", "-", token.translate(_LTR_NUMERAL_TRANSLATION))
         parts.append(_ltr_bdi(token))
         offset = match.end()
     parts.append(_esc(raw[offset:]))
@@ -412,7 +413,7 @@ def _render_inline_md_pdf(text: str) -> str:
     for match in _INLINE_MD_RE.finditer(text):
         parts.append(_pdf_text(text[offset:match.start()]))
         if match.group("code"):
-            inner = match.group("code")[1:-1]
+            inner = match.group("code")[1:-1].translate(_MINUS_TRANSLATION)
             parts.append(f'<code dir="ltr">{_esc(inner)}</code>')
         elif match.group("link"):
             label = match.group("label")
@@ -463,7 +464,7 @@ def _render_markdown_pdf(text: str) -> str:
                 i += 1
             if i < n:
                 i += 1
-            out.append(f'<pre dir="ltr"><code>{_esc(chr(10).join(code_lines))}</code></pre>')
+            out.append(f'<pre dir="ltr"><code>{_esc(chr(10).join(code_lines).translate(_MINUS_TRANSLATION))}</code></pre>')
             continue
         # Horizontal rule
         if _MD_HR_RE.match(line):

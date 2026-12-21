@@ -161,8 +161,11 @@ _DOC_TAX_ON_LABEL_RE = re.compile(
 _DIFF_BETWEEN_RE = re.compile(
     r"الفرق\s+بين\s+(?P<a>.+?)\s+و\s*(?P<b>.+?)(?:\s+في\s+|\s+خلال\s+|\s+خالل\s+|\s+وفق|\s+بحسب|[؟?،]|(?<!\d)\.(?!\d)|$)"
 )
+_RATIO_BETWEEN_RE = re.compile(
+    r"نسبة\s+(?P<a>.+?)\s+إلى\s+(?P<b>.+?)(?:\s+في\s+|\s+خلال\s+|\s+خالل\s+|\s+وفق|\s+بحسب|[؟?،]|(?<!\d)\.(?!\d)|$)"
+)
 _MODIFIER_PREFIX_RE = re.compile(
-    r"^(?:معدل\s+نمو|نسبة\s+نمو|معدل|نمو|نسبة|قيمة|مبلغ|سعر|إجمالي|اجمالي|ال)\s*"
+    r"^(?:معدل\s+نمو|نسبة\s+نمو|معدل|نمو|نسبة|قيمة|مبلغ|سعر|إجمالي|اجمالي|حجم|رصيد|عجز|فائض|ال)\s*"
 )
 
 
@@ -445,7 +448,7 @@ def _find_unique_adjacent_number(label: str, snippets: Sequence[str], *, require
     for snip in snippets:
         norm_snip = normalize_arabic(snip)
         for m in pattern.finditer(norm_snip):
-            tail = norm_snip[m.end():m.end() + 40]
+            tail = norm_snip[m.end():m.end() + 45]
             nm = num_re.search(tail)
             if not nm:
                 continue
@@ -459,8 +462,34 @@ def _find_unique_adjacent_number(label: str, snippets: Sequence[str], *, require
     return next(iter(values))
 
 
+def _resolve_pair_in_snippets(
+    label_a: str,
+    label_b: str,
+    snippets: Sequence[str],
+) -> tuple[tuple[str, bool], tuple[str, bool]] | None:
+    """Prefer a unique co-located chunk containing both entities before cross-chunk fallback."""
+    colocated_pairs: set[tuple[tuple[str, bool], tuple[str, bool]]] = set()
+    for snip in snippets:
+        a = _find_unique_adjacent_number(label_a, [snip])
+        b = _find_unique_adjacent_number(label_b, [snip])
+        if a is not None and b is not None:
+            colocated_pairs.add((a, b))
+    if len(colocated_pairs) == 1:
+        return next(iter(colocated_pairs))
+    if len(colocated_pairs) > 1:
+        return None
+
+    a = _find_unique_adjacent_number(label_a, snippets)
+    b = _find_unique_adjacent_number(label_b, snippets)
+    if a is not None and b is not None:
+        return (a, b)
+    return None
+
+
 def _bind_doc_calc_expression(message: str, hits: Sequence[Any]) -> str | None:
     """Conservatively bind document values to explicit Arabic calc requests without guessing."""
+    from decimal import Decimal
+
     snippets = [getattr(h, "snippet", "") or "" for h in hits if getattr(h, "snippet", "")]
     if not snippets:
         return None
@@ -468,10 +497,15 @@ def _bind_doc_calc_expression(message: str, hits: Sequence[Any]) -> str | None:
 
     m_diff = _DIFF_BETWEEN_RE.search(norm_msg)
     if m_diff:
-        a = _find_unique_adjacent_number(m_diff.group("a"), snippets)
-        b = _find_unique_adjacent_number(m_diff.group("b"), snippets)
-        if a is not None and b is not None and a[1] == b[1]:
-            return f"abs({a[0]} - {b[0]})"
+        pair = _resolve_pair_in_snippets(m_diff.group("a"), m_diff.group("b"), snippets)
+        if pair is not None and pair[0][1] == pair[1][1]:
+            return f"abs({pair[0][0]} - {pair[1][0]})"
+
+    m_ratio = _RATIO_BETWEEN_RE.search(norm_msg)
+    if m_ratio:
+        pair = _resolve_pair_in_snippets(m_ratio.group("a"), m_ratio.group("b"), snippets)
+        if pair is not None and pair[0][1] == pair[1][1] and Decimal(pair[1][0]) != 0:
+            return f"(({pair[0][0]}) / ({pair[1][0]})) * 100"
 
     m_tax = _DOC_TAX_ON_LABEL_RE.search(norm_msg)
     if m_tax:

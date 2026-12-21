@@ -29,10 +29,12 @@ _AR_INDIC = str.maketrans("٠١٢٣٤٥٦٧٨٩", "0123456789")
 _PERSIAN = str.maketrans("۰۱۲۳۴۵۶۷۸۹", "0123456789")
 # الفاصلة العشرية العربية (٫ U+066B) تصبح نقطة قبل أي شيء آخر
 _DECIMAL_SEP = str.maketrans({"٫": "."})
+_MINUS_NORM = str.maketrans("\u2212\ufe63\uff0d", "---")
 _SEP = str.maketrans({"٬": "", "،": "", "\u00a0": "", "\u202f": ""})
 _DECIMAL_COMMA = re.compile(r"(?<=\d),(?=\d{1,2}(?!\d))")   # 12,5 → 12.5
 
 NUMBER_RE = re.compile(
+    r"(?P<sign>(?<![A-Za-z0-9_.])-)?"
     r"(?<![A-Za-z0-9_.,])"
     r"(?P<num>\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)"
     r"\s*"
@@ -40,6 +42,13 @@ NUMBER_RE = re.compile(
     re.UNICODE,
 )
 ORDINAL_LINE_RE = re.compile(r"^\s*(\d{1,2})\s*[.)\-،]\s", re.MULTILINE)
+# ترقيم القوائم والعناوين في بداية السطر فقط (مزاح بمسافات، عناوين ###، أو عريض **1.** / **1)**).
+# يُقنَّع موضعه البنيوي وحده فقط — لا يُضاف الرقم أبداً إلى مجموعة السماح العامة.
+STRUCTURAL_PREFIX_RE = re.compile(
+    r"(?m)^[ \t]*(?:#{1,6}[ \t]+)?(?:(?P<stars>\*{2}))?(?P<num>\d{1,2})[.)\-،](?(stars)\*{2})(?=[ \t\u00a0\u202f\r\n])"
+)
+# نطاقات السنوات المالية/الزمنية (2025/2026، 2026/2025، 2025-2026) — تسمح بذكر كل سنة منفردة.
+YEAR_RANGE_RE = re.compile(r"(?<!\d)((?:19|20)\d{2})\s*[/\-\u2013]\s*((?:19|20)\d{2})(?!\d)")
 # مراجع الاستشهاد [1] و[1,2] و[1-3] — معرّفات بنيوية لا ادعاءات رقمية
 CITATION_REF_RE = re.compile(r"\[(?:\d{1,2}(?:\s*[,،\-]\s*\d{1,2})*)\]")
 # أسماء ملفات/معرّفات المستندات: DOC-LEG-2025-01.txt أو ملف_2025 أو UUID — ليست ادعاءات رقمية
@@ -104,16 +113,22 @@ class NumericVerifier:
     @staticmethod
     def normalize_digits(text: str) -> str:
         return (text.translate(_AR_INDIC).translate(_PERSIAN)
-                .translate(_DECIMAL_SEP).translate(_SEP))
+                .translate(_DECIMAL_SEP).translate(_MINUS_NORM).translate(_SEP))
 
-    def extract(self, text: str) -> list[NumericToken]:
-        """يستخرج كل الرموز الرقمية (قيمة + وحدة) مع مواضعها."""
+    def extract(self, text: str, *, mask_structural: bool = False) -> list[NumericToken]:
+        """يستخرج كل الرموز الرقمية (قيمة + إشارة + وحدة) مع مواضعها."""
         if not text:
             return []
         norm = self.normalize_digits(text)
-        # تواريخ/أوقات/هواتف/مراجع استشهاد: تُستبعد لأنها ليست ادعاءات مالية
+        # تواريخ/أوقات/هواتف/مراجع استشهاد (+ الترقيم البنيوي في الإجابة فقط): تُقنَّع بموضعها.
         masked = list(norm)
         exempt_spans: list[tuple[int, int]] = []
+        if mask_structural:
+            for m in STRUCTURAL_PREFIX_RE.finditer(norm):
+                if int(m.group("num")) < 20:
+                    exempt_spans.append((m.start(), m.end()))
+                    for i in range(m.start(), m.end()):
+                        masked[i] = " "
         for pat in (DATE_RE, TIME_RE, PHONE_LIKE, CITATION_REF_RE, DOC_REF_RE):
             for m in pat.finditer(norm):
                 exempt_spans.append((m.start(), m.end()))
@@ -124,9 +139,9 @@ class NumericVerifier:
         tokens: list[NumericToken] = []
         for m in NUMBER_RE.finditer(work):
             raw_num = m.group("num")
+            sign = m.group("sign") or ""
             unit_raw = (m.group("unit") or "").strip()
-            # أسطر الترقيم "1." تُستبعد عبر ORDINAL_LINE_RE لاحقاً
-            value = _to_decimal(raw_num)
+            value = _to_decimal(sign + raw_num)
             if value is None:
                 continue
             if any(a <= m.start() < b for a, b in exempt_spans):
@@ -146,8 +161,15 @@ class NumericVerifier:
         """
         allowed: set[tuple[Decimal, str | None]] = set()
         for src in sources:
+            if not src:
+                continue
+            norm = self.normalize_digits(src)
             for tok in self.extract(src):
                 allowed.add((tok.value, None if wildcard else tok.unit))
+            # نطاقات السنوات (2025/2026، 2026/2025) تسند كل سنة منفردةً
+            for ym in YEAR_RANGE_RE.finditer(norm):
+                allowed.add((Decimal(ym.group(1)), None))
+                allowed.add((Decimal(ym.group(2)), None))
         return allowed
 
     def allowed_versions(self, sources: Iterable[str]) -> set[str]:
@@ -184,20 +206,15 @@ class NumericVerifier:
                 violations.append(NumericToken(
                     raw=m.group(0), value=ver_val, unit=None, start=m.start(), end=m.end()
                 ))
-        tokens = self.extract("".join(masked_chars))
+        exempt: list[str] = [
+            m.group("num")
+            for m in STRUCTURAL_PREFIX_RE.finditer(norm_answer)
+            if int(m.group("num")) < 20
+        ]
+        tokens = self.extract("".join(masked_chars), mask_structural=True)
 
-        # الترقيم البنيوي: أرقام أول السطر (1. 2) 3-) تُعدّ شكلية وليست ادعاءات
-        structural = set()
-        for m in ORDINAL_LINE_RE.finditer(norm_answer):
-            structural.add(Decimal(m.group(1)))
-        # أرقام المواد المذكورة في المستند مسندة أصلاً (تدخل ضمن allowed عبر chunks)
-
-        exempt: list[str] = []
         for tok in tokens:
             if self._is_allowed(tok.value, tok.unit, allowed):
-                continue
-            if tok.value in structural and tok.value < 20:
-                exempt.append(tok.raw)      # تعداد نقاط
                 continue
             violations.append(tok)
 

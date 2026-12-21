@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="ar" dir="rtl">
+<html lang="ar" dir="rtl" data-theme="dark">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
@@ -30,8 +30,13 @@
     <div class="role-picker" id="token-picker" hidden>
       <label class="role-label" for="auth-token">رمز الدخول</label>
       <input id="auth-token" type="password" autocomplete="off" placeholder="Bearer token" />
-      <button class="ghost" id="auth-apply" type="button">تطبيق</button>
+      <button class="ghost btn-sm" id="auth-apply" type="button">تطبيق</button>
     </div>
+    <button class="theme-toggle" id="theme-toggle" type="button" aria-label="تبديل المظهر" title="تبديل بين المظهر الداكن والفاتح">
+      <svg class="theme-icon icon-sun" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+      <svg class="theme-icon icon-moon" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+      <span class="theme-label">فاتح</span>
+    </button>
     <small id="auth-status" class="muted" role="status"></small>
   </header>
 

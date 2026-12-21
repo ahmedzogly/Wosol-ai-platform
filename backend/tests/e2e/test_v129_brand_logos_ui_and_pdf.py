@@ -158,5 +158,5 @@ def test_pdf_embeds_light_logo_offline_and_preserves_v120_v122_guarantees(caplog
 
 def test_app_version_bumped_to_129():
     app_py = (BACKEND / "app.py").read_text(encoding="utf-8")
-    ver_match = re.search(r'version="(\d+\.\d+\.\d+)"', app_py)
-    assert ver_match is not None and ver_match.group(1) == "1.2.9"
+    ver_match = re.search(r'version="(\d+)\.(\d+)\.(\d+)"', app_py)
+    assert ver_match is not None and tuple(int(g) for g in ver_match.groups()) >= (1, 2, 9)

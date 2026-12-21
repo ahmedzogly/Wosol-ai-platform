@@ -93,6 +93,28 @@ function uploadErrorMessage(error: unknown): string {
   return "تعذّر رفع المستند؛ حاول مرة أخرى";
 }
 
+/* ------------------------------- المظهر ---------------------------------- */
+const THEME_STORAGE_KEY = "wosol-theme";
+function applyTheme(theme: "dark" | "light"): void {
+  document.documentElement.dataset.theme = theme;
+  const label = document.querySelector("#theme-toggle .theme-label");
+  if (label) label.textContent = theme === "dark" ? "فاتح" : "داكن";
+  const btn = document.querySelector<HTMLButtonElement>("#theme-toggle");
+  if (btn) btn.setAttribute("aria-pressed", String(theme === "light"));
+}
+(() => {
+  let saved: "dark" | "light" = "dark";
+  try {
+    if (window.localStorage.getItem(THEME_STORAGE_KEY) === "light") saved = "light";
+  } catch { /* تخزين المتصفح غير متاح */ }
+  applyTheme(saved);
+  document.querySelector<HTMLButtonElement>("#theme-toggle")?.addEventListener("click", () => {
+    const next: "dark" | "light" = document.documentElement.dataset.theme === "light" ? "dark" : "light";
+    applyTheme(next);
+    try { window.localStorage.setItem(THEME_STORAGE_KEY, next); } catch { /* تجاهل */ }
+  });
+})();
+
 /* ------------------------------- الهوية والتبويب -------------------------- */
 $("#role-select").innerHTML = `<option value="">اختر هوية العرض المحلي</option>` +
   ROLES.map((r) => `<option value="${r.id}">${r.label}</option>`).join("");
@@ -194,11 +216,11 @@ function sourceCard(s: SearchHit, index: number): HTMLElement {
   const aclTags = (s.acl_tags ?? []).map((tag) =>
     `<span class="chip source-acl-tag">${esc(tag)}</span>`).join("");
   node.innerHTML = `
-    <div class="row" style="justify-content:space-between">
+    <div class="row row-between">
       <b>${index}. ${esc(s.filename)}</b>
       <span class="chip">ص ${esc(s.page ?? "?")}</span>
     </div>
-    <p>${esc(s.snippet)}</p>
+    <p dir="auto">${esc(s.snippet)}</p>
     ${aclTags ? `<div class="source-acl-tags"><small>وسوم الإتاحة:</small>${aclTags}</div>` : ""}`;
   return node;
 }
@@ -596,13 +618,13 @@ function renderHitl(items: HitlRequest[], canApprove: boolean): void {
   }
   box.innerHTML = items.map((item) => `
     <div class="list-item">
-      <div class="row" style="justify-content:space-between">
+      <div class="row row-between">
         <b>${esc(item.reason || "إجراء")}</b>
         <span class="chip warn">بانتظار الاعتماد</span>
       </div>
-      ${canApprove ? `<div class="row" style="margin-top:8px">
-        <button class="primary approve" data-id="${esc(item.id)}" style="padding:5px 16px">اعتماد</button>
-        <button class="ghost reject" data-id="${esc(item.id)}" style="padding:5px 14px">رفض</button>
+      ${canApprove ? `<div class="row mt-8">
+        <button class="primary btn-sm approve" data-id="${esc(item.id)}">اعتماد</button>
+        <button class="ghost btn-sm reject" data-id="${esc(item.id)}">رفض</button>
       </div>` : ""}
     </div>`).join("");
 
@@ -657,9 +679,9 @@ async function loadProviders(): Promise<void> {
           title="${esc(p.last_check_error ?? "")}">${esc(p.status === "active" ? "مفعّل" : p.status === "failed" ? "فشل الاختبار" : "موقوف")}</span>
           ${p.last_check_error ? `<small class="muted">${esc(p.last_check_error)}</small>` : ""}</td>
         <td>
-          <button class="ghost edit-provider" data-id="${esc(p.id)}" style="padding:4px 12px">تعديل</button>
-          <button class="ghost test" data-id="${esc(p.id)}" style="padding:4px 12px">اختبار الاتصال</button>
-          <button class="ghost toggle" data-id="${esc(p.id)}" style="padding:4px 12px">${p.status === "active" ? "إيقاف" : "تفعيل"}</button>
+          <button class="ghost btn-xs edit-provider" data-id="${esc(p.id)}">تعديل</button>
+          <button class="ghost btn-xs test" data-id="${esc(p.id)}">اختبار الاتصال</button>
+          <button class="ghost btn-xs toggle" data-id="${esc(p.id)}">${p.status === "active" ? "إيقاف" : "تفعيل"}</button>
         </td>
       </tr>`).join("") || "<tr><td colspan='5' class='muted'>لا مزوّدين بعد.</td></tr>";
 
@@ -696,7 +718,7 @@ async function loadProviders(): Promise<void> {
       }));
   } catch (error) {
     const message = error instanceof Error ? error.message : "تعذّر تحميل المزوّدين";
-    $("#providers").innerHTML = `<tr><td colspan='5' class='error'>${esc(message)}</td></tr>`;
+    $("#providers").innerHTML = `<tr><td colspan='5' class='error-cell'>${esc(message)}</td></tr>`;
   }
 }
 
@@ -724,7 +746,7 @@ async function loadRouting(): Promise<void> {
         <td>${renderRoute(preferred)}</td><td>${renderRoute(backup)}</td></tr>`;
     }).join("") || "<tr><td colspan='3' class='muted'>لا توجد مسارات محفوظة في قاعدة البيانات.</td></tr>";
   } catch (error) {
-    $("#routing").innerHTML = `<tr><td colspan='3' class='error'>${esc(error instanceof Error ? error.message : "تعذّر تحميل المسارات")}</td></tr>`;
+    $("#routing").innerHTML = `<tr><td colspan='3' class='error-cell'>${esc(error instanceof Error ? error.message : "تعذّر تحميل المسارات")}</td></tr>`;
   }
 }
 
@@ -816,7 +838,7 @@ async function loadAudit(): Promise<void> {
       </tr>`).join("") || "<tr><td colspan='5' class='muted'>السجل فارغ.</td></tr>";
   } catch (error) {
     const message = error instanceof Error ? error.message : "تعذّر تحميل السجل";
-    $("#audit").innerHTML = `<tr><td colspan='5' class='error'>${esc(message)}</td></tr>`;
+    $("#audit").innerHTML = `<tr><td colspan='5' class='error-cell'>${esc(message)}</td></tr>`;
   }
 }
 

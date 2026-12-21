@@ -85,10 +85,25 @@ def normalize_digits_for_match(text: str) -> str:
     return re.sub(r"(?<=\d),(?=\d{3}\b)", "", to_ascii_digits(text))
 
 
+_QUERY_STOPWORDS = ARABIC_STOPWORDS | frozenset(
+    """كم خلال خالل وفقا بحسب حول الي
+    what which who when where why how does did do have has had is are was were
+    the and or for with from that this in on at of to by as an be""".split()
+)
+
+
 def normalize_query(query: str) -> str:
-    """نفس التطبيع + إزالة كلمات الوقف (للبحث النصي فقط)."""
+    """نفس التطبيع + إزالة كلمات الوقف والاستفهام (للبحث النصي فقط)."""
     norm = normalize_arabic(query)
-    tokens = [light_stem(t) for t in _WORD.findall(norm) if t not in ARABIC_STOPWORDS]
+    tokens: list[str] = []
+    for raw_tok in _WORD.findall(norm):
+        low = raw_tok.casefold()
+        if low in _QUERY_STOPWORDS:
+            continue
+        stemmed = light_stem(low)
+        if stemmed in _QUERY_STOPWORDS:
+            continue
+        tokens.append(stemmed)
     return " ".join(tokens) if tokens else norm
 
 

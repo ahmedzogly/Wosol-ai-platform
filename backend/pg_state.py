@@ -206,11 +206,11 @@ class PgRag:
         if len(vectors) != len(chunks):
             raise RuntimeError(
                 f"embedding provider returned {len(vectors)} vectors for {len(chunks)} chunks")
-        doc_id = self.docs.create_document(
+        doc_id = str(self.docs.create_document(
             doc_id=doc_id, tenant_id=tenant_id,
             collection_id=spec.collection_id, filename=filename,
             mime_type=mime, sha256=sha, pages=len(parsed.pages),
-            pii_redacted=True)     # المعرّف الفعلي (قد يكون صفاً قائماً بنفس البصمة)
+            pii_redacted=True))     # المعرّف الفعلي (قد يكون صفاً قائماً بنفس البصمة)
         self._bind_alias(document_id, doc_id, tenant_id)
         rows = [Chunk(ordinal=c.ordinal, content=c.content, page=c.page,
                       section_path=c.section_path, acl_tags=tuple(tags),
@@ -301,7 +301,7 @@ class PgRag:
                     f"embedding dimension {len(vector)} != index {spec.embedding_dim}",
                     expected=(spec.embedding_model_id, spec.embedding_dim),
                     got=(embedder.model_id, len(vector)))
-            for hit in self.store.search(query_vector=vector, query_text=index_text(query),
+            for hit in self.store.search(query_vector=vector, query_text=query,
                                          acl=acl, top_k=candidate_k, index=spec,
                                          model_id=embedder.model_id):
                 if hit.chunk_id not in seen:

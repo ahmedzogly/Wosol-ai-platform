@@ -124,12 +124,20 @@ class HttpDiscovery:
 
     MAX_BYTES = 2 * 1024 * 1024
 
-    def __init__(self, timeout: float = 5.0) -> None:
+    def __init__(self, timeout: float = 5.0, *, embed_timeout: float | None = None) -> None:
         self._client = httpx.Client(
             timeout=httpx.Timeout(timeout, connect=3.0),
             follow_redirects=False,
             headers={"User-Agent": "sovereign-gateway/1.0"},
         )
+        if embed_timeout is None:
+            try:
+                raw_et = float(os.getenv("EMBEDDING_TIMEOUT_S", "30.0"))
+            except ValueError:
+                raw_et = 30.0
+        else:
+            raw_et = float(embed_timeout)
+        self._embed_timeout = max(5.0, min(120.0, raw_et))
 
     def list_models(self, url: str, api_key: str, extra_headers: dict[str, str]) -> tuple[list[dict], float]:
         started = time.perf_counter()
@@ -227,14 +235,21 @@ class HttpDiscovery:
 
     def embed(self, url: str, api_key: str, model: str, inputs: list[str]) -> dict:
         started = time.perf_counter()
-        r = self._client.post(url, headers={"Authorization": f"Bearer {api_key}"},
-                              json={"model": model, "input": inputs})
+        r = self._client.post(
+            url,
+            headers={"Authorization": f"Bearer {api_key}"},
+            json={"model": model, "input": inputs},
+            timeout=httpx.Timeout(self._embed_timeout, connect=5.0),
+        )
         elapsed = (time.perf_counter() - started) * 1000
         if r.status_code in (301, 302, 307, 308):
             raise SSRFError("provider attempted a redirect — refused")
         r.raise_for_status()
         body = r.json()
-        vectors = [row["embedding"] for row in (body.get("data") or [])]
+        data_rows = list(body.get("data") or [])
+        if any(isinstance(row, dict) and "index" in row for row in data_rows):
+            data_rows.sort(key=lambda row: int(row.get("index", 0)))
+        vectors = [row["embedding"] for row in data_rows]
         if len(vectors) != len(inputs):
             raise ValueError(f"provider returned {len(vectors)} vectors for {len(inputs)} inputs")
         usage = body.get("usage")

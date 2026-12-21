@@ -473,6 +473,30 @@ class DocumentRepo:
             cur.execute("SELECT * FROM documents WHERE id=%s", (doc_id,))
             return cur.fetchone()
 
+    def list_accessible_documents(self, *, tenant_id: str,
+                                  allowed_tags: Sequence[str]) -> list[dict[str, Any]]:
+        """Metadata-only active indexed documents matching tenant + Pre-Retrieval ACL."""
+        if not allowed_tags:
+            return []
+        with self.f.connection() as conn, conn.cursor() as cur:
+            cur.execute("""
+                SELECT d.id, d.filename, d.mime_type, d.pages, d.status,
+                       d.effective_date, d.lifecycle, d.created_at,
+                       COUNT(DISTINCT c.id)::int AS chunks,
+                       array_agg(DISTINCT doc_tag.tag ORDER BY doc_tag.tag) AS acl_tags
+                FROM documents d
+                JOIN chunks c ON c.document_id = d.id AND c.tenant_id = d.tenant_id
+                CROSS JOIN LATERAL unnest(c.acl_tags) AS doc_tag(tag)
+                WHERE d.tenant_id = %s
+                  AND d.status = 'indexed'
+                  AND d.lifecycle = 'active'
+                  AND (d.effective_date IS NULL OR d.effective_date <= CURRENT_DATE)
+                  AND c.acl_tags && %s::text[]
+                GROUP BY d.id
+                ORDER BY d.created_at DESC, d.filename
+            """, (tenant_id, list(allowed_tags)))
+            return cur.fetchall()
+
     # ------------- chunks -------------
     def insert_chunks(self, tenant_id: str, document_id: str, chunks: Sequence[ChunkRow],
                       embedding_dim: int) -> int:

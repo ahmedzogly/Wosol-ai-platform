@@ -38,6 +38,8 @@ _AR_LETTER = r"\u0621-\u063A\u0641-\u064A"
 _WORD = re.compile(rf"[{_AR_LETTER}0-9A-Za-z]+")
 _MULTI_SPACE = re.compile(r"[ \t\u00A0]+")
 _PUNCT_RUN = re.compile(r"([،؛:,.!?؟])\1+")
+# محارف التحكم غير الطباعية (0x00-0x08, 0x0B, 0x0C, 0x0E-0x1F, 0x7F-0x9F) مع الإبقاء على \t و\n و\r.
+_CONTROL_CHARS_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]")
 
 # أرقام المواد القانونية: "المادة 12" / "مادة (12)" / "البند 3/4"
 ARTICLE_RE = re.compile(
@@ -55,6 +57,23 @@ ARABIC_STOPWORDS = frozenset(
 def to_ascii_digits(text: str) -> str:
     """توحيد كل الأرقام إلى ASCII — إلزامي للمقارنة المالية والقانونية."""
     return text.translate(_ARABIC_INDIC).translate(_PERSIAN)
+
+
+def strip_control_chars(text: str) -> str:
+    """يحذف محارف التحكم غير الطباعية (بما فيها 0x00 و0x7F) مع الحفاظ على \\n و\\t."""
+    if not text:
+        return ""
+    return _CONTROL_CHARS_RE.sub("", text)
+
+
+def embedding_text(text: str) -> str:
+    """تنظيف خفيف للنص قبل التضمين العصبي متعدد اللغات دون تجذير يفسد المعنى.
+
+    التجذير الخفيف (index_text) مخصّص لفهرسة tsvector/BM25 فقط.
+    """
+    if not text:
+        return ""
+    return _MULTI_SPACE.sub(" ", strip_control_chars(text)).strip()
 
 
 def strip_diacritics(text: str) -> str:
@@ -86,7 +105,7 @@ def normalize_digits_for_match(text: str) -> str:
 
 
 _QUERY_STOPWORDS = ARABIC_STOPWORDS | frozenset(
-    """كم خلال خالل وفقا بحسب حول الي
+    """ال كم خلال خالل وفقا بحسب حول الي
     what which who when where why how does did do have has had is are was were
     the and or for with from that this in on at of to by as an be""".split()
 )

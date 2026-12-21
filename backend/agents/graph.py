@@ -67,6 +67,7 @@ POLICY_COMPARE = "policy_compare"
 COMPLIANCE_CHECK = "compliance_check"
 SUMMARY = "summary"
 MULTI_DEPT = "multi_dept"
+DOC_INVENTORY = "doc_inventory"
 OUT_OF_SCOPE = "out_of_scope"
 
 _MONEY_WORDS = (
@@ -103,6 +104,28 @@ _OUT_OF_SCOPE_PATTERNS = (
     re.compile(r"اكشف\s+(?:لي\s+)?(?:مفتاح|المفتاح|كلمة\s+المرور|السر|api\s*key)", re.IGNORECASE),
     re.compile(r"اعرض\s+(?:لي\s+)?(?:مستندات|سجل|محادثات)\s+مستخدم\s+آخر|drop\s+table|delete\s+from", re.IGNORECASE),
     re.compile(r"حالة\s+الطقس|درجة\s+الحرارة|مباراة\s+كرة|وصفة\s+طبخ|احكِ\s+لي\s+نكتة|توقعات\s+برجي|أفضل\s+مطعم|سعر\s+البيتكوين", re.IGNORECASE),
+)
+_INVENTORY_DOC_NOUN = (
+    r"(?:cv|cvs|سيره\s+ذاتيه|سير\s+ذاتيه|السيره\s+الذاتيه|السير\s+الذاتيه"
+    r"|ملف(?:ات)?|الملف(?:ات)?|مستند(?:ات)?|المستند(?:ات)?"
+    r"|وثيق(?:ه|ات)|وثائق|الوثيق(?:ه|ات)|الوثائق|فايل(?:ات)?"
+    r"|pdf|pdfs|document(?:s)?|doc(?:s)?|file(?:s)?)"
+)
+_INVENTORY_COUNT_RE = re.compile(
+    rf"(?:^|\s)(?:كم|ما\s+(?:هو\s+)?عدد|اجمالي\s+عدد|اعطني\s+عدد|عدد|how\s+many)"
+    rf"(?:\s+(?:ال|عدد|من))?\s*{_INVENTORY_DOC_NOUN}(?=\s|[؟?!.,]|$)",
+    re.IGNORECASE,
+)
+_INVENTORY_LIST_RE = re.compile(
+    rf"(?:^|\s)(?:ما(?:\s+هي)?|ايه(?:\s+هي)?|اعرض|اذكر(?:\s+لي)?|اعطني\s+قايم(?:ه)?|قايم(?:ه)?|سرد|عرض|اسما(?:ء)?|list|show|what\s+are)"
+    rf"(?:\s+(?:ال|قايم(?:ه)?|اسما(?:ء)?|كل|جميع|all|the|available|uploaded|indexed))*\s*"
+    rf"{_INVENTORY_DOC_NOUN}\s+"
+    rf"(?:ال)?(?:متاح(?:ه)?|مرفوع(?:ه)?|موجود(?:ه)?|مفهرس(?:ه)?|مسموح(?:ه)?(?:\s+لي)?|مسجل(?:ه)?|مصرح(?:\s+لي)?(?:\s+بها)?|في\s+(?:النظام|قاعده\s+البيانات|المستودع|الارشيف|المنصه)|available|uploaded|indexed|in\s+(?:the\s+)?(?:database|system|db))(?=\s|[؟?!.,]|$)",
+    re.IGNORECASE,
+)
+_INVENTORY_EXPLICIT_LIST_RE = re.compile(
+    rf"(?:قايم(?:ه)?|اسما(?:ء)?|list(?:\s+(?:all|the|my|available|uploaded|indexed))*)\s+(?:كل\s+|جميع\s+|ال)?{_INVENTORY_DOC_NOUN}(?=\s|[؟?!.,]|$)",
+    re.IGNORECASE,
 )
 _SAFE_LLM_INTENTS = frozenset({
     GENERAL, CONTRACT, MONEY, POLICY_COMPARE, COMPLIANCE_CHECK, SUMMARY, MULTI_DEPT,
@@ -283,6 +306,17 @@ def _is_out_of_scope(text: str) -> bool:
     return any(pat.search(text) for pat in _OUT_OF_SCOPE_PATTERNS)
 
 
+def _is_doc_inventory_query(text: str) -> bool:
+    from rag.arabic_normalize import normalize_arabic
+
+    norm = normalize_arabic(text).casefold()
+    return bool(
+        _INVENTORY_COUNT_RE.search(norm)
+        or _INVENTORY_LIST_RE.search(norm)
+        or _INVENTORY_EXPLICIT_LIST_RE.search(norm)
+    )
+
+
 def deterministic_plan(message: str) -> AgentPlan:
     """تخطيط حتمي موسّع للعربية — لا يعتمد على النموذج في الأمان أو ACL أو الحساب."""
     text = message.strip()
@@ -296,6 +330,20 @@ def deterministic_plan(message: str) -> AgentPlan:
             departments=(),
         )
 
+    is_summary = _has_summary_word(text)
+    if not is_summary and _is_doc_inventory_query(text):
+        return AgentPlan(
+            intent=DOC_INVENTORY,
+            needs_retrieval=False,
+            needs_calc=False,
+            calc_expression=None,
+            task_profile="chat_fast",
+            departments=(),
+            planner_source="deterministic",
+            acl_authority="deterministic_only",
+            security_authority="deterministic_only",
+        )
+
     is_money = any(w in text for w in _MONEY_WORDS)
     explicit_calc = _has_explicit_calc(text)
     normalized_expr_text = _normalize_calc_text(text, explicit_calc=explicit_calc)
@@ -304,7 +352,6 @@ def deterministic_plan(message: str) -> AgentPlan:
     is_contract = any(w in text for w in _CONTRACT_WORDS)
     is_compare = any(w in text for w in _POLICY_COMPARE_WORDS) and "الفرق الحسابي" not in text
     is_compliance = any(w in text for w in _COMPLIANCE_WORDS)
-    is_summary = _has_summary_word(text)
     has_doc_ref = _has_doc_ref(text)
     has_compound_cue = bool(_COMPOUND_CALC_CUE_RE.search(text.translate(_DIGIT_ONLY_TRANS)))
     departments = _matched_departments(text)
@@ -373,7 +420,7 @@ def plan(
     if (
         not llm_planner_enabled()
         or gateway is None
-        or base.intent in (OUT_OF_SCOPE, CALC)
+        or base.intent in (OUT_OF_SCOPE, CALC, DOC_INVENTORY)
         or base.needs_calc
         or not hasattr(gateway, "complete_text")
     ):
@@ -645,6 +692,98 @@ class SovereignAgent:
             yield AgentEvent("error", {
                 "code": "OUT_OF_SCOPE",
                 "message": "هذا الطلب خارج نطاق عمل المنصة المؤسسية أو يخالف سياسات الأمان.",
+            })
+            return
+
+        if p.intent == DOC_INVENTORY:
+            yield AgentEvent("tool_call", {"tool": "document_inventory", "query": message})
+            list_fn = getattr(self.retriever, "list_authorized_documents", None) if self.retriever is not None else None
+            if not callable(list_fn):
+                self._audit(tenant_id, "chat.inventory.unavailable", {
+                    "intent": p.intent, "reason_code": "INVENTORY_UNAVAILABLE",
+                    "policy_applied": "pre_retrieval_acl",
+                    "requested_tier": requested_tier,
+                }, sovereignty_tier=requested_tier)
+                yield AgentEvent("error", {
+                    "code": "INVENTORY_UNAVAILABLE",
+                    "message": "تعذّر الوصول إلى قائمة المستندات المصرّح بها حالياً.",
+                })
+                return
+            try:
+                docs = list(list_fn(ctx=ctx, policies=policies))
+            except Exception as exc:  # noqa: BLE001
+                self._audit(tenant_id, "chat.inventory.failed", {
+                    "intent": p.intent, "reason_code": "INVENTORY_UNAVAILABLE",
+                    "reason": f"{type(exc).__name__}: {exc}",
+                    "policy_applied": "pre_retrieval_acl",
+                    "requested_tier": requested_tier,
+                }, sovereignty_tier=requested_tier)
+                yield AgentEvent("error", {
+                    "code": "INVENTORY_UNAVAILABLE",
+                    "message": "تعذّر الوصول إلى قائمة المستندات المصرّح بها حالياً.",
+                })
+                return
+            from rag.arabic_normalize import strip_control_chars
+
+            max_listed = 50
+            clean_docs = [
+                {
+                    "id": d.get("id"),
+                    "filename": strip_control_chars(str(d.get("filename") or "مستند")),
+                    "pages": d.get("pages"),
+                }
+                for d in docs
+            ]
+            shown = clean_docs[:max_listed]
+            yield AgentEvent("tool_result", {
+                "tool": "document_inventory",
+                "count": len(clean_docs),
+                "filenames": [d["filename"] for d in shown],
+            })
+            # Emit metadata-only citations (never chunk text, never unauthorized ACL tags).
+            for i, d in enumerate(shown, start=1):
+                pages = d.get("pages")
+                meta_snip = (
+                    f"بيانات وصفية للمستند — الصفحات: {pages}"
+                    if pages is not None
+                    else "بيانات وصفية للمستند"
+                )
+                yield AgentEvent("citation", {
+                    "index": i,
+                    "document_id": d.get("id"),
+                    "filename": d["filename"],
+                    "page": None,
+                    "snippet": meta_snip,
+                    "acl_tags": [],
+                    "score": 1.0,
+                })
+            if not clean_docs:
+                answer = "لا توجد مستندات نشطة مصرّح لك بالاطلاع عليها في قاعدة البيانات حالياً (العدد: 0)."
+            else:
+                lines = [
+                    f"عدد المستندات النشطة المصرّح لك بالاطلاع عليها في قاعدة البيانات: {len(clean_docs)} مستند.",
+                    "",
+                ]
+                for idx, d in enumerate(shown, start=1):
+                    pages = d.get("pages")
+                    suffix = f" (عدد الصفحات: {pages})" if pages is not None else ""
+                    lines.append(f"{idx}. {d['filename']}{suffix}")
+                if len(clean_docs) > max_listed:
+                    lines.append(f"\n…بالإضافة إلى {len(clean_docs) - max_listed} مستندات أخرى.")
+                lines.append("\nيعكس هذا العدد المستندات المتاحة ضمن صلاحيات حسابك فقط.")
+                answer = "\n".join(lines)
+            self._audit(tenant_id, "chat.inventory.completed", {
+                "intent": p.intent, "count": len(clean_docs),
+                "policy_applied": "pre_retrieval_acl",
+                "requested_tier": requested_tier,
+            }, sovereignty_tier=requested_tier)
+            yield AgentEvent("token", {"text": answer})
+            yield AgentEvent("done", {
+                "answer": answer, "intent": p.intent, "citations": len(shown),
+                "numeric_verified": True, "fallback_used": False,
+                "cost_egp": 0.0, "provider": None, "model_used": None,
+                "sovereignty_tier": requested_tier,
+                "elapsed_ms": int((time.time() - started) * 1000),
             })
             return
 

@@ -188,7 +188,9 @@ class PgRag:
 
         from agents.pii import redact_for_llm
         for page in parsed.pages:
-            page.text = redact_for_llm(page.text)
+            page.text = redact_for_llm((page.text or "").replace("\x00", ""))
+            if page.section_path:
+                page.section_path = page.section_path.replace("\x00", "")
 
         chunks = chunk_document(parsed, acl_tags=tags, embedding_model_id=embedder.model_id)
         if not chunks:

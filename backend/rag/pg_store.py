@@ -107,6 +107,11 @@ class PgVectorStore:
                         expected=("", collection.embedding_dim if collection else -1),
                         got=(c.embedding_model_id, len(c.embedding or [])),
                     )
+                safe_content = _clean_pg_text(c.content)
+                safe_norm = _clean_pg_text(_norm(safe_content))
+                safe_section = _clean_pg_text(c.section_path) if c.section_path is not None else None
+                safe_tags = [_clean_pg_text(t) for t in c.acl_tags]
+                safe_model_id = _clean_pg_text(c.embedding_model_id)
                 cur.execute("""
                     INSERT INTO chunks (document_id, tenant_id, ordinal, page, section_path,
                                         content, content_norm, acl_tags, embedding, tsv)
@@ -115,8 +120,8 @@ class PgVectorStore:
                         content = EXCLUDED.content, content_norm = EXCLUDED.content_norm,
                         acl_tags = EXCLUDED.acl_tags, embedding = EXCLUDED.embedding,
                         tsv = EXCLUDED.tsv""",
-                    (document_id, tenant_id, c.ordinal, c.page, c.section_path, c.content,
-                     c.embedding_model_id and _norm(c.content), list(c.acl_tags), vec, _norm(c.content)))
+                    (document_id, tenant_id, c.ordinal, c.page, safe_section, safe_content,
+                     safe_model_id and safe_norm, safe_tags, vec, safe_norm))
                 if own_vec is not None:
                     # RFC-002: المتجهات غير 1024 تُحفظ في جدولها الخاص، مربوطةً بالمقطع
                     cur.execute(f"""
@@ -125,7 +130,7 @@ class PgVectorStore:
                         SELECT id, document_id, tenant_id, %s::vector, %s
                         FROM chunks WHERE document_id = %s AND ordinal = %s
                         ON CONFLICT (chunk_id) DO UPDATE SET embedding = EXCLUDED.embedding""",
-                        (own_vec, c.embedding_model_id, document_id, c.ordinal))
+                        (own_vec, safe_model_id, document_id, c.ordinal))
             return len(chunks)
 
     # ------------------------------------------------------------ search
@@ -260,6 +265,11 @@ def _pg_vector(vec: Sequence[float]) -> str:
     return "[" + ",".join(f"{float(x):.6f}" for x in vec) + "]"
 
 
+def _clean_pg_text(value: str) -> str:
+    """PostgreSQL TEXT/tsvector reject embedded NUL (0x00) bytes emitted by some PDF CMaps."""
+    return (value or "").replace("\x00", "")
+
+
 def _norm(text: str) -> str:
     from .arabic_normalize import index_text
-    return index_text(text)
+    return index_text(_clean_pg_text(text))

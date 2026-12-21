@@ -160,7 +160,7 @@ class TextPdfParser:
 
         for idx, page in enumerate(reader.pages[:MAX_PAGES], start=1):
             try:
-                text = (page.extract_text() or "").strip()
+                text = (page.extract_text() or "").replace("\x00", "").strip()
             except Exception:  # noqa: BLE001
                 text = ""
             if len(text) < MIN_TEXT_PER_PAGE:
@@ -203,10 +203,12 @@ class TextPdfParser:
                             )
                             warnings.extend(pw)
                             if t:
-                                chunk_texts.append(t)
-                                page_confs.append(conf)
-                                if eng not in page_engines:
-                                    page_engines.append(eng)
+                                t_clean = t.replace("\x00", "").strip()
+                                if t_clean:
+                                    chunk_texts.append(t_clean)
+                                    page_confs.append(conf)
+                                    if eng not in page_engines:
+                                        page_engines.append(eng)
 
                         ocr_text = "\n".join(chunk_texts).strip()
                         if ocr_text:

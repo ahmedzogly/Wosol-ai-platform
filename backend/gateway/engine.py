@@ -15,10 +15,13 @@ from __future__ import annotations
 
 import base64
 import json
+import logging
 import os
 import threading
 import time
 import uuid
+
+logger = logging.getLogger(__name__)
 from datetime import datetime, timezone
 from dataclasses import dataclass, field
 from typing import Any, Callable, Protocol
@@ -1156,6 +1159,7 @@ class SovereignModelGateway:
         key = open_sealed(provider.sealed, self._kek, provider_slug=provider.slug,
                           tenant_id=provider.tenant_id)
         reservation = None
+        embed_started = time.perf_counter()
         try:
             reservation = self._reserve_budget(
                 tenant_id=tenant_id, estimated_cost_egp=projected_cost,
@@ -1165,10 +1169,21 @@ class SovereignModelGateway:
         except Exception as exc:  # noqa: BLE001 - release even on unexpected transport failures
             self._release_budget(reservation, tenant_id)
             if not isinstance(exc, PolicyViolation):
-                self._audit({"action": f"embed.provider_failed:{provider_failure_code(exc)}",
+                elapsed_s = time.perf_counter() - embed_started
+                failure_code = provider_failure_code(exc)
+                status = getattr(getattr(exc, "response", None), "status_code", None)
+                total_chars = sum(len(t) for t in inputs)
+                logger.warning(
+                    "EMBEDDING_FAILED provider=%s model=%s exc=%s code=%s status=%s elapsed_s=%.3f batch_size=%d chars=%d",
+                    provider.slug, route.model_name, type(exc).__name__, failure_code,
+                    status, elapsed_s, len(inputs), total_chars,
+                )
+                self._audit({"action": f"embed.provider_failed:{failure_code}",
                              "tenant_id": tenant_id, "provider_id": provider.id,
                              "model_name": route.model_name,
-                             "sovereignty_tier": provider.tier.label, "cost_egp": 0.0})
+                             "sovereignty_tier": provider.tier.label, "cost_egp": 0.0,
+                             "batch_size": len(inputs), "chars": total_chars,
+                             "elapsed_ms": int(elapsed_s * 1000)})
             raise
         finally:
             del key

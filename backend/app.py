@@ -280,7 +280,7 @@ def current_user(request: Request) -> CurrentUser:
 # --------------------------------------------------------------------------
 app = FastAPI(
     title="Wosol AI — وصول · Enterprise AI Platform",
-    version="1.1.3",
+    version="1.2.0",
     description="عقود: contracts/openapi.yaml · الضوابط: security/GUARDRAILS.md",
 )
 
@@ -1022,12 +1022,23 @@ async def upload_document(
             )
             extracted_warnings = list(parsed_doc.warnings or [])
             total_chars = sum(len(p.text) for p in parsed_doc.pages)
-            if total_chars < 40 and getattr(STATE.rag, "ocr", None) is None:
+            ocr_obj = getattr(STATE.rag, "ocr", None)
+            ocr_avail = bool(
+                ocr_obj is not None and (
+                    ocr_obj.available_for(user.tenant_id)
+                    if callable(getattr(ocr_obj, "available_for", None))
+                    else getattr(ocr_obj, "available", False)
+                )
+            )
+            if total_chars < 40 and not ocr_avail:
                 raise IngestRejected(
                     f"لا يوجد نص كافٍ في الملف ({total_chars} حرفاً) — قد يكون مصوّراً أو محمياً؛ راجع الملف قبل الرفع"
                 )
         else:
-            extracted = extract(payload, filename, mime_type=content_type)
+            extracted = extract(
+                payload, filename, mime_type=content_type,
+                ocr=getattr(STATE.rag, "ocr", None), tenant_id=user.tenant_id,
+            )
             extracted_warnings = list(extracted.warnings)
             parsed_doc = extracted_to_parsed(extracted, mime_type=content_type)
     except IngestRejected as exc:

@@ -13,11 +13,14 @@ backend/agents/exporters.py  ·  Agent-04 (WP-3)
 """
 from __future__ import annotations
 
+import base64
 import datetime as _dt
+import functools
 import io
 import os
 import re
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Sequence
 
 ARABIC_FONT_CANDIDATES = (
@@ -32,6 +35,16 @@ ARABIC_FONT_CANDIDATES = (
 
 # هوية المنصة في مخرجات التصدير (لا اسم أي مزوّد — المزوّد شأن لوحة الإدارة)
 REPORT_LETTERHEAD = "منصة وصول — تقرير موثّق"
+BRAND_LOGO_LIGHT_PATH = Path(__file__).resolve().parents[1] / "assets" / "brand" / "wosol-logo-light.png"
+
+
+@functools.lru_cache(maxsize=1)
+def _brand_logo_data_uri() -> str:
+    """Load the cropped light Wosol logo locally as a base64 data URI (100% offline)."""
+    if not BRAND_LOGO_LIGHT_PATH.is_file():
+        raise RuntimeError(f"لم يُعثر على شعار المنصة لتقارير PDF: {BRAND_LOGO_LIGHT_PATH}")
+    encoded = base64.b64encode(BRAND_LOGO_LIGHT_PATH.read_bytes()).decode("ascii")
+    return f"data:image/png;base64,{encoded}"
 
 
 @dataclass
@@ -284,44 +297,50 @@ def _html(bundle: ExportBundle) -> str:
         f'<span class="meta-item">تكلفة الاستعلام: {_pdf_text(f"{_format_cost_egp(bundle.cost_egp)} ج.م")}</span>'
     )
     answer_html = _render_markdown_pdf(bundle.answer)
+    logo_uri = _brand_logo_data_uri()
 
     return f"""<!doctype html><html dir="rtl" lang="ar"><head><meta charset="utf-8">
 <style>
 {font_face}
 @page {{ size: A4; margin: 18mm 16mm; }}
 body {{ font-family: 'Arabic', 'DejaVu Sans', sans-serif; font-size: 11.5pt; color:#1b1b1b; line-height:1.55; }}
-h1 {{ font-size: 17pt; color:#1F4E79; border-bottom:2px solid #1F4E79; padding-bottom:6px; }}
-.letterhead {{ font-size:10pt; color:#1F4E79; letter-spacing:.2px;
-  border-bottom:1px solid #B7C9DB; padding-bottom:4px; margin-bottom:10px; }}
-.meta {{ font-size:9.3pt; color:#555; margin-bottom:12px; line-height:1.8; }}
+h1 {{ font-size: 16.5pt; color:#0B1221; border-bottom:1.5pt solid #CBD5E1; padding-bottom:6px; margin:10px 0 8px; }}
+.letterhead {{ display:table; width:100%; border-collapse:collapse;
+  border-bottom:2pt solid #0B1221; padding-bottom:8pt; margin-bottom:10pt; }}
+.letterhead-brand {{ display:table-cell; vertical-align:middle; text-align:right; padding-bottom:8pt; }}
+.brand-logo {{ display:block; height:34pt; width:auto; }}
+.letterhead-tag-cell {{ display:table-cell; vertical-align:middle; text-align:left; width:1%; white-space:nowrap; padding-bottom:8pt; }}
+.letterhead-tag {{ display:inline-block; font-size:8.6pt; font-weight:700; color:#0B1221; letter-spacing:.2px;
+  background:#F4F8FB; border:0.75pt solid #D4E2EC; border-radius:3pt; padding:3.5pt 9pt; white-space:nowrap; }}
+.meta {{ font-size:9.3pt; color:#475569; margin-bottom:12px; line-height:1.8; }}
 .meta-item {{ display:inline-block; white-space:nowrap; }}
-.answer {{ background:#F2F7FB; border-right:4px solid #1F4E79; padding:10px 14px; margin:12px 0; white-space:normal; }}
+.answer {{ background:#F4F8FB; border-right:3.5pt solid #06B0D0; padding:10px 14px; margin:12px 0; white-space:normal; }}
 .answer p {{ margin:0 0 8px; }}
 .answer p:last-child {{ margin-bottom:0; }}
-.answer h2, .answer h3, .answer h4 {{ color:#1F4E79; margin:10px 0 6px; border:0; padding:0; }}
+.answer h2, .answer h3, .answer h4 {{ color:#0B1221; margin:10px 0 6px; border:0; padding:0; }}
 .answer h2 {{ font-size:13pt; }}
 .answer h3 {{ font-size:11.8pt; }}
 .answer h4 {{ font-size:11pt; }}
 .answer ul {{ margin:4px 0 8px; padding-right:20px; }}
 .answer ol.md-ol {{ margin:4px 0 8px; padding-right:4px; list-style:none; }}
 .answer ol.md-ol li {{ margin:3px 0; }}
-.answer .ol-num {{ display:inline-block; min-width:1.4em; font-weight:700; color:#1F4E79; direction:ltr; unicode-bidi:isolate; margin-left:4px; }}
+.answer .ol-num {{ display:inline-block; min-width:1.4em; font-weight:700; color:#0B1221; direction:ltr; unicode-bidi:isolate; margin-left:4px; }}
 .answer li {{ margin:2px 0; }}
 .answer pre {{ background:#eaf1f7; border:1px solid #c7d6e4; border-radius:4px; padding:8px 10px; direction:ltr; text-align:left; white-space:pre-wrap; overflow-wrap:anywhere; font-size:9.5pt; }}
 .answer code {{ background:#eaf1f7; padding:1px 4px; border-radius:3px; font-size:9.8pt; direction:ltr; unicode-bidi:isolate; font-family:'DejaVu Sans Mono', monospace; }}
 .answer pre code {{ background:transparent; padding:0; }}
 .answer hr {{ border:0; border-top:1px solid #c7d6e4; margin:10px 0; }}
-.answer a {{ color:#1F4E79; text-decoration:underline; }}
+.answer a {{ color:#0B5F7A; text-decoration:underline; }}
 table {{ width:100%; border-collapse:collapse; margin:10px 0; }}
-th {{ background:#1F4E79; color:#fff; padding:6px; font-size:10.5pt; text-align:right; }}
-td {{ border:1px solid #B7C9DB; padding:6px; text-align:right; }}
+th {{ background:#0B1221; color:#fff; padding:6px; font-size:10.5pt; text-align:right; }}
+td {{ border:1px solid #CBD5E1; padding:6px; text-align:right; }}
 bdi {{ direction:ltr; unicode-bidi:isolate; }}
 ul {{ padding-right:18px; }}
-.stamp {{ margin-top:18px; font-size:8.6pt; color:#666; border-top:1px dashed #bbb; padding-top:6px; line-height:1.8; }}
+.stamp {{ margin-top:18px; font-size:8.6pt; color:#555; border-top:1px dashed #94A3B8; padding-top:6px; line-height:1.8; }}
 .stamp-item {{ display:inline-block; white-space:nowrap; margin-left:8px; }}
-.stamp-sep {{ padding:0 4px 0 0; color:#999; }}
+.stamp-sep {{ padding:0 4px 0 0; color:#94A3B8; }}
 </style></head><body>
-<div class="letterhead">{_esc(REPORT_LETTERHEAD)}</div>
+<div class="letterhead"><div class="letterhead-brand"><img class="brand-logo" src="{logo_uri}" alt="" /></div><div class="letterhead-tag-cell"><span class="letterhead-tag">{_esc(REPORT_LETTERHEAD)}</span></div></div>
 <h1>{_pdf_text(heading_title)}</h1>
 <div class="meta">{meta_html}</div>
 <div class="answer">{answer_html}</div>

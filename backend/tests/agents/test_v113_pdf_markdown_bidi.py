@@ -67,7 +67,9 @@ def test_pdf_renders_safe_markdown_without_raw_asterisks_or_xss():
     assert "**" not in html
     assert "<script>" not in html.lower()
     assert "&lt;script&gt;" in html
-    assert "<img " not in html.lower()
+    answer_section = html.split('class="answer"', 1)[1]
+    assert "<img " not in answer_section.lower()
+    assert "&lt;img src=x" in answer_section.lower()
     assert "javascript:" not in html.lower()
     assert 'href="https://example.gov.eg/doc"' in html
 

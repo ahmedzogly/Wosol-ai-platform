@@ -18,34 +18,49 @@ body {
 
 /* ------------------------------- الترويسة -------------------------------- */
 header.topbar {
-  background: var(--brand); color: #fff; padding: 12px 26px;
-  display: flex; align-items: center; gap: 22px; flex-wrap: wrap;
+  background: #0B1221; color: #fff; padding: 10px 26px;
+  display: flex; align-items: center; gap: 20px; flex-wrap: wrap;
   position: sticky; top: 0; z-index: 20;
+  border-bottom: 1px solid rgba(6, 176, 208, .32);
+  box-shadow: 0 2px 14px rgba(11, 18, 33, .18);
 }
-#auth-status { color: #E7F2EC; opacity: 1; font-weight: 600; }
-.brand { display: flex; align-items: center; gap: 10px; }
-.brand .mark { display: flex; }
-.brand-text { display: flex; flex-direction: column; line-height: 1.15; }
-.brand-text b { font-size: 1.22rem; font-weight: 700; letter-spacing: .3px; }
-.brand-text small { font-size: .68rem; opacity: .72; letter-spacing: 1.2px; text-transform: uppercase; }
+#auth-status { color: #B9D4E6; opacity: 1; font-weight: 600; font-size: .78rem; }
+.brand { display: flex; align-items: center; flex: 0 0 auto; }
+.brand-logo { display: block; height: 36px; width: auto; max-width: 100%; object-fit: contain; }
 .spacer { flex: 1; }
 
-.tabs { display: flex; gap: 4px; background: rgba(255, 255, 255, .12); padding: 4px; border-radius: 999px; }
+.tabs { display: flex; gap: 4px; background: rgba(255, 255, 255, .08); border: 1px solid rgba(255, 255, 255, .10); padding: 4px; border-radius: 999px; flex: 0 0 auto; }
 .tabs button {
-  background: transparent; color: #E7F2EC; border: 0; padding: 6px 18px;
+  background: transparent; color: #D8E4F0; border: 0; padding: 6px 18px;
   border-radius: 999px; cursor: pointer; font: inherit; font-size: .9rem;
+  transition: background .15s ease, color .15s ease;
 }
-.tabs button[aria-selected="true"] { background: #fff; color: var(--brand); font-weight: 700; }
+.tabs button:hover { color: #fff; background: rgba(6, 176, 208, .16); }
+.tabs button[aria-selected="true"] { background: #fff; color: #0B1221; font-weight: 700; }
 
-.role-label { font-size: .78rem; opacity: .8; }
+.role-label { font-size: .78rem; color: #C6D5E6; opacity: 1; white-space: nowrap; }
 header.topbar select {
   font: inherit; font-size: .86rem; width: auto; min-width: 190px; max-width: 230px;
   padding: 6px 12px; border-radius: 9px;
-  border: 1px solid rgba(255, 255, 255, .28); background: rgba(255, 255, 255, .12);
+  border: 1px solid rgba(255, 255, 255, .24); background: rgba(255, 255, 255, .09);
   color: #fff; cursor: pointer;
 }
-.role-picker { display: flex; align-items: center; gap: 8px; }
+header.topbar select:focus { border-color: #06B0D0; outline: 2px solid rgba(6, 176, 208, .35); }
+header.topbar input[type="password"] {
+  width: 170px; padding: 6px 10px; border-radius: 9px; font-size: .84rem;
+  border: 1px solid rgba(255, 255, 255, .24); background: rgba(255, 255, 255, .95); color: #0B1221;
+}
+.role-picker { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 header.topbar select option { color: var(--ink); }
+
+@media (max-width: 720px) {
+  header.topbar { padding: 10px 16px; gap: 10px 14px; }
+  .brand-logo { height: 32px; }
+  .spacer { display: none; }
+  .tabs button { padding: 5px 14px; font-size: .84rem; }
+  .role-picker { width: 100%; justify-content: space-between; }
+  header.topbar select { flex: 1 1 auto; min-width: 150px; max-width: none; }
+}
 
 /* --------------------------------- التخطيط ------------------------------- */
 main { max-width: 1320px; margin: 24px auto 64px; padding: 0 22px; }

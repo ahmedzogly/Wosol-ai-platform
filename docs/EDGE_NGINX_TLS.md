@@ -43,3 +43,25 @@ The edge removes upstream copies of `X-Frame-Options`,
 before adding its own policy, so responses traversing the edge expose one
 authoritative set. Direct access to the frontend container continues to use
 the frontend's own headers.
+
+## Timeouts and SSE streaming alignment
+
+`infra/nginx/nginx.conf` separates chat/streaming timeouts from standard API
+routes to prevent premature `504 Gateway Timeout` responses without leaving
+general routes open to slow connection exhaustion:
+
+- **Default routes** (`/healthz`, `/api/`, `/auth/`, `/`): `proxy_connect_timeout 10s`,
+  `proxy_send_timeout 60s`, and `proxy_read_timeout 60s`.
+- **Chat and SSE routes** (`location = /api/v1/chat` and
+  `location /api/v1/chat/stream`): `proxy_read_timeout 150s` and
+  `proxy_send_timeout 150s`. This enforces the mandatory invariant:
+  `proxy_read_timeout > CHAT_TIMEOUT_S` (the backend clamps `CHAT_TIMEOUT_S` to
+  `5..120s`, leaving a `30s` headroom for retrieval and audit persistence).
+- **SSE streaming directives** on `/api/v1/chat/stream`: `proxy_buffering off`,
+  `proxy_cache off`, `proxy_http_version 1.1`, `proxy_set_header Connection ""`,
+  and `add_header X-Accel-Buffering no`. Because defining `add_header` inside a
+  `location` block overrides inheritance from `http {}`, the six core security
+  headers are explicitly re-declared in that location.
+
+This alignment is enforced automatically by the offline guard test
+`backend/tests/e2e/test_nginx_chat_timeout_alignment.py`.

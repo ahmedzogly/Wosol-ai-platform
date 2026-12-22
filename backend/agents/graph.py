@@ -112,7 +112,7 @@ _INVENTORY_DOC_NOUN = (
     r"|pdf|pdfs|document(?:s)?|doc(?:s)?|file(?:s)?)"
 )
 _INVENTORY_COUNT_RE = re.compile(
-    rf"(?:^|\s)(?:كم|ما\s+(?:هو\s+)?عدد|اجمالي\s+عدد|اعطني\s+عدد|عدد|how\s+many)"
+    rf"(?:^|\s)(?:(?:كم|كام)|ما\s+(?:هو\s+)?عدد|اجمالي\s+عدد|اعطني\s+عدد|عدد|how\s+many)"
     rf"(?:\s+(?:ال|عدد|من))?\s*{_INVENTORY_DOC_NOUN}(?=\s|[؟?!.,]|$)",
     re.IGNORECASE,
 )
@@ -120,7 +120,7 @@ _INVENTORY_LIST_RE = re.compile(
     rf"(?:^|\s)(?:ما(?:\s+هي)?|ايه(?:\s+هي)?|اعرض|اذكر(?:\s+لي)?|اعطني\s+قايم(?:ه)?|قايم(?:ه)?|سرد|عرض|اسما(?:ء)?|list|show|what\s+are)"
     rf"(?:\s+(?:ال|قايم(?:ه)?|اسما(?:ء)?|كل|جميع|all|the|available|uploaded|indexed))*\s*"
     rf"{_INVENTORY_DOC_NOUN}\s+"
-    rf"(?:ال)?(?:متاح(?:ه)?|مرفوع(?:ه)?|موجود(?:ه)?|مفهرس(?:ه)?|مسموح(?:ه)?(?:\s+لي)?|مسجل(?:ه)?|مصرح(?:\s+لي)?(?:\s+بها)?|في\s+(?:النظام|قاعده\s+البيانات|المستودع|الارشيف|المنصه)|available|uploaded|indexed|in\s+(?:the\s+)?(?:database|system|db))(?=\s|[؟?!.,]|$)",
+    rf"(?:ال)?(?:متاح(?:ه)?|مرفوع(?:ه)?|موجود(?:ه)?|محفوظ(?:ه)?|متخزن(?:ه)?|مخزن(?:ه)?|مفهرس(?:ه)?|مسموح(?:ه)?(?:\s+لي)?|مسجل(?:ه)?|مصرح(?:\s+لي)?(?:\s+بها)?|عندي|عندنا|عندك|لديك|لدينا|في\s+(?:النظام|قاعده\s+البيانات|المستودع|الارشيف|المنصه)|available|uploaded|stored|saved|indexed|in\s+(?:the\s+)?(?:database|system|db))(?=\s|[؟?!.,]|$)",
     re.IGNORECASE,
 )
 _INVENTORY_EXPLICIT_LIST_RE = re.compile(
@@ -577,6 +577,41 @@ def _extract_expression(text: str, *, explicit_calc: bool = False) -> str | None
 
 
 # ------------------------------------------------------------------ التدفّق
+def _classify_chat_error(exc: Exception) -> tuple[str, str]:
+    """Map upstream/policy errors to safe user-facing Arabic codes and messages."""
+    import httpx
+
+    if isinstance(exc, httpx.HTTPStatusError):
+        status = getattr(getattr(exc, "response", None), "status_code", None)
+        if status == 429:
+            return (
+                "UPSTREAM_RATE_LIMITED",
+                "مزوّد النماذج مشغول حالياً بحدّ الطلبات. أعد المحاولة بعد لحظات.",
+            )
+    if isinstance(exc, (httpx.TimeoutException, TimeoutError)):
+        return (
+            "UPSTREAM_TIMEOUT",
+            "استغرق مزوّد النماذج وقتاً أطول من المهلة المحدّدة. أعد المحاولة بعد قليل أو اختر نموذجاً أسرع من لوحة الإدارة.",
+        )
+
+    error_code = str(getattr(exc, "code", type(exc).__name__)).upper()
+    error_messages = {
+        "NO_ELIGIBLE_PROVIDER": "لا يوجد مزوّد مؤهّل ضمن مستوى السيادة المطلوب.",
+        "EGRESS_MODE_BLOCKED": "رفضت سياسة الخروج الاتصال بهذا المزوّد.",
+        "TENANT_TIER_BLOCKED": "مستوى المزوّد يتجاوز الحد السيادي للمستأجر.",
+        "TENANT_NOT_FOUND": "المستأجر غير موجود أو غير مفعّل في قاعدة البيانات.",
+        "BUDGET_EXCEEDED": "أُوقف الطلب لأن الميزانية الشهرية ستبلغ سقفها.",
+        NumericVerificationError.code: str(exc),
+    }
+    return (
+        error_code,
+        error_messages.get(
+            error_code,
+            "تعذّر إكمال الإجابة الآن. حاول لاحقاً أو تواصل مع مسؤول النظام.",
+        ),
+    )
+
+
 class NumericVerificationError(RuntimeError):
     code = "NUMERIC_VERIFICATION_FAILED"
 
@@ -949,7 +984,7 @@ class SovereignAgent:
                 })
                 return
             except Exception as exc:  # noqa: BLE001 - البوابة تسجل خطأ المزوّد بالتفصيل
-                error_code = getattr(exc, "code", type(exc).__name__).upper()
+                error_code, error_message = _classify_chat_error(exc)
                 self._audit(tenant_id, f"chat.failed:{error_code}", {
                     "intent": p.intent, "reason_code": error_code,
                     "reason": f"{type(exc).__name__}: {exc}",
@@ -958,16 +993,6 @@ class SovereignAgent:
                     provider_id=getattr(self.narrator, "last_provider_id", None),
                     sovereignty_tier=(getattr(self.narrator, "last_sovereignty_tier", None)
                                       or requested_tier))
-                error_messages = {
-                    "NO_ELIGIBLE_PROVIDER": "لا يوجد مزوّد مؤهّل ضمن مستوى السيادة المطلوب.",
-                    "EGRESS_MODE_BLOCKED": "رفضت سياسة الخروج الاتصال بهذا المزوّد.",
-                    "TENANT_TIER_BLOCKED": "مستوى المزوّد يتجاوز الحد السيادي للمستأجر.",
-                    "TENANT_NOT_FOUND": "المستأجر غير موجود أو غير مفعّل في قاعدة البيانات.",
-                    "BUDGET_EXCEEDED": "أُوقف الطلب لأن الميزانية الشهرية ستبلغ سقفها.",
-                    NumericVerificationError.code: str(exc),
-                }
-                error_message = error_messages.get(
-                    error_code, "تعذّر إكمال الإجابة الآن. حاول لاحقاً أو تواصل مع مسؤول النظام.")
                 yield AgentEvent("error", {"code": error_code, "message": error_message})
                 return
             cost_egp = float(getattr(self.narrator, "last_cost_egp", 0.0) or 0.0)
@@ -994,7 +1019,7 @@ class SovereignAgent:
                                    tool_values={"calc": tool_value} if tool_value else {},
                                    tenant_id=tenant_id, requested_tier=requested_tier)
         except Exception as exc:  # noqa: BLE001 - البوابة تسجل خطأ المزوّد بالتفصيل
-            error_code = getattr(exc, "code", type(exc).__name__).upper()
+            error_code, error_message = _classify_chat_error(exc)
             self._audit(tenant_id, f"chat.failed:{error_code}", {
                 "intent": p.intent, "reason_code": error_code,
                 "reason": f"{type(exc).__name__}: {exc}",
@@ -1003,16 +1028,6 @@ class SovereignAgent:
                 provider_id=getattr(self.narrator, "last_provider_id", None),
                 sovereignty_tier=(getattr(self.narrator, "last_sovereignty_tier", None)
                                   or requested_tier))
-            error_messages = {
-                "NO_ELIGIBLE_PROVIDER": "لا يوجد مزوّد مؤهّل ضمن مستوى السيادة المطلوب.",
-                "EGRESS_MODE_BLOCKED": "رفضت سياسة الخروج الاتصال بهذا المزوّد.",
-                "TENANT_TIER_BLOCKED": "مستوى المزوّد يتجاوز الحد السيادي للمستأجر.",
-                "TENANT_NOT_FOUND": "المستأجر غير موجود أو غير مفعّل في قاعدة البيانات.",
-                "BUDGET_EXCEEDED": "أُوقف الطلب لأن الميزانية الشهرية ستبلغ سقفها.",
-                NumericVerificationError.code: str(exc),
-            }
-            error_message = error_messages.get(
-                error_code, "تعذّر إكمال الإجابة الآن. حاول لاحقاً أو تواصل مع مسؤول النظام.")
             yield AgentEvent("error", {"code": error_code, "message": error_message})
             return
         answer = outcome.text

@@ -103,8 +103,13 @@ python scripts/check_repo_hygiene.py
 
 ### 2) تشغيل المنصة
 ```bash
-# وضع sovereign-lite (CPU فقط)
+# وضع sovereign-lite (CPU فقط، معزول داخل الشبكة الداخلية)
 docker compose --env-file infra/.env --profile sovereign-lite up -d --build
+
+# وضع sovereign-lite مع ربط المنافذ المحلية (127.0.0.1:8420 و127.0.0.1:8080)
+docker compose --env-file infra/.env \
+  -f docker-compose.yml -f docker-compose.local.yml \
+  --profile sovereign-lite up -d --build
 
 # وضع enterprise-full (مع Keycloak وLangfuse وNginx TLS)
 DEPLOYMENT_PROFILE=enterprise-full APP_ENV=production \
@@ -119,7 +124,12 @@ EGRESS_MODE=restricted docker compose --env-file infra/.env \
 docker compose --env-file infra/.env --profile gpu-local up -d
 ```
 
+> **الفصل بين وضع العرض المحلي والنشر الإنتاجي:**
+> - **وضع العرض المحلي (للتطوير والتجربة فقط):** يعتمد على `DEMO_AUTH_ENABLED=true` وتمرير هوية المستخدم عبر ترويسة `x-demo-user`.
+> - **النشر الإنتاجي:** يتطلب ضبط `APP_ENV=production` و`DEMO_AUTH_ENABLED=false` وتفعيل المصادقة عبر `OIDC` مع استخدام ملف الإعداد الافتراضي `KEYCLOAK_REALM_FILE=realm-prod.json`.
+
 ### 3) التحقق من الحالة التشغيلية
+عند التشغيل المحلي باستخدام طبقة `-f docker-compose.local.yml` (التي تربط المنفذين `127.0.0.1:8420` و`127.0.0.1:8080`):
 ```bash
 # فحص صحة الخدمة الخلفية
 curl -sf http://127.0.0.1:8420/healthz
@@ -127,7 +137,7 @@ curl -sf http://127.0.0.1:8420/healthz
 # فحص استجابة الواجهة
 curl -sfI http://127.0.0.1:8080/
 
-# فحص سلامة سلسلة التجزئة لسجل التدقيق (باستخدام رمز مصادقة صالح أو ترويسة وضع العرض المحلي)
+# فحص سلامة سلسلة التجزئة لسجل التدقيق (في وضع العرض المحلي عبر x-demo-user، أو برمز Bearer صالح في الإنتاج)
 curl -sf -H "x-demo-user: auditor" http://127.0.0.1:8420/v1/audit/verify
 ```
 
@@ -135,6 +145,9 @@ curl -sf -H "x-demo-user: auditor" http://127.0.0.1:8420/v1/audit/verify
 ```bash
 # فحص الأنواع وبناء الواجهة
 cd frontend && npm ci && npm run build
+
+# بناء صورة الخدمة الخلفية قبل تشغيل حزمة الاختبارات المعزولة
+docker compose --env-file infra/.env --profile sovereign-lite build api
 
 # تشغيل حزمة الاختبارات الأوفلاين المعزولة شبكياً
 docker run --rm --network none -v "$(pwd):/workspace" -w /workspace \

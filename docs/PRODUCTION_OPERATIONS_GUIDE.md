@@ -30,6 +30,7 @@ python3 scripts/validate_compose.py
 python3 scripts/check_repo_hygiene.py
 docker compose --env-file infra/.env --profile enterprise-full config --quiet
 ```
+> **مهلة المحادثة (`CHAT_TIMEOUT_S`):** اضبط `CHAT_TIMEOUT_S` في `infra/.env` بما يلائم زمن استجابة المزوّد (الافتراضي `45s`، النطاق المسموح `5..120s`). تحافظ `infra/nginx/nginx.conf` على مهلة قراءة وإرسال `150s` لمسارَي `/api/v1/chat` و`/api/v1/chat/stream` لضمان بقاء `proxy_read_timeout > CHAT_TIMEOUT_S` دائماً بهامش أمان `30s`، مع إبقاء بقية المسارات على مهل محكمة (`60s`).
 
 ### 1.2 إقلاع `enterprise-full` (الإنتاج — افتراضي `realm-prod.json`)
 ```bash
@@ -210,7 +211,7 @@ docker compose --env-file infra/.env --profile sovereign-lite exec -T postgres \
 | `langfuse` | `http://127.0.0.1:3000/api/public/health` (loopback مضيف `3001`) | غياب `NEXTAUTH_SECRET`/`SALT`/`ENCRYPTION_KEY` أو بطء ترحيل القاعدة النظيفة | ولّد مفاتيح مستقلة في `infra/.env`؛ غياب مفاتيح API (`LANGFUSE_PUBLIC_KEY`/`SECRET_KEY`) يُعطّل tracer بأمان دون إسقاط `api`. |
 | `api` | `curl -sf http://127.0.0.1:8420/healthz` | خروج `exit 78` من `security_boot`، أو `EMBEDDING_MODEL_MISMATCH`، أو رفض `X-Demo-User` في الإنتاج | راجع `docker compose logs api`؛ اضبط `OIDC_ISSUER` ومفاتيح الإنتاج؛ لا تخلط فهرس 768 مع 1024. |
 | `frontend` | `wget -qO- http://127.0.0.1/ >/dev/null` | «تعذّر الاتصال بالخادم» أو رفض CORS | تأكد من `API_INTERNAL_URL=http://api:8420` وإضافة أصل الواجهة صراحةً إلى `CORS_ORIGINS` (ممنوع `*`). |
-| `nginx` | `docker compose exec nginx nginx -t` و`curl -k https://127.0.0.1:8443/healthz` | فقدان `infra/certs/server.{crt,key}` أو فشل نشر المنفذ `443` | تأكد من وجود الشهادة والمفتاح بصلاحية `600` ومن ارتباط `nginx` بشبكة `edge` (`validate_compose.py`)، وراجع `docs/EDGE_NGINX_TLS.md`. |
+| `nginx` | `docker compose exec nginx nginx -t` و`curl -k https://127.0.0.1:8443/healthz` | فقدان `infra/certs/server.{crt,key}` أو فشل نشر المنفذ `443` أو انقطاع بث `SSE` بـ`504` | تأكد من وجود الشهادة والمفتاح بصلاحية `600` ومن ارتباط `nginx` بشبكة `edge` (`validate_compose.py`)، وتأكد من بقاء `proxy_read_timeout` (`150s`) أعلى من `CHAT_TIMEOUT_S` (حد أقصى `120s`) مع `proxy_buffering off` على `/api/v1/chat/stream`، وراجع `docs/EDGE_NGINX_TLS.md`. |
 
 ---
 

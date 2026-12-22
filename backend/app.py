@@ -742,9 +742,11 @@ async def chat_sync(body: dict[str, Any], user: CurrentUser = Depends(current_us
 
     if err_data is not None:
         code = str(err_data.get("code") or "CHAT_FAILED")
-        status_code = 429 if code == "BUDGET_EXCEEDED" else (
-            403 if code in {"EGRESS_MODE_BLOCKED", "TENANT_TIER_BLOCKED", "OUT_OF_SCOPE"} else (
-                400 if code == "CALC_REJECTED" else 422
+        status_code = 429 if code in {"BUDGET_EXCEEDED", "UPSTREAM_RATE_LIMITED"} else (
+            504 if code == "UPSTREAM_TIMEOUT" else (
+                403 if code in {"EGRESS_MODE_BLOCKED", "TENANT_TIER_BLOCKED", "OUT_OF_SCOPE"} else (
+                    400 if code == "CALC_REJECTED" else 422
+                )
             )
         )
         raise HTTPException(status_code=status_code, detail={

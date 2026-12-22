@@ -127,7 +127,13 @@ class HttpDiscovery:
 
     MAX_BYTES = 2 * 1024 * 1024
 
-    def __init__(self, timeout: float = 5.0, *, embed_timeout: float | None = None) -> None:
+    def __init__(
+        self,
+        timeout: float = 5.0,
+        *,
+        embed_timeout: float | None = None,
+        chat_timeout: float | None = None,
+    ) -> None:
         self._client = httpx.Client(
             timeout=httpx.Timeout(timeout, connect=3.0),
             follow_redirects=False,
@@ -141,6 +147,20 @@ class HttpDiscovery:
         else:
             raw_et = float(embed_timeout)
         self._embed_timeout = max(5.0, min(120.0, raw_et))
+        if chat_timeout is None:
+            try:
+                raw_ct = float(os.getenv("CHAT_TIMEOUT_S", "45.0"))
+            except ValueError:
+                raw_ct = 45.0
+        else:
+            raw_ct = float(chat_timeout)
+        self._chat_timeout_s = max(5.0, min(120.0, raw_ct))
+        self._chat_timeout = httpx.Timeout(
+            connect=5.0,
+            read=self._chat_timeout_s,
+            write=15.0,
+            pool=5.0,
+        )
 
     def list_models(self, url: str, api_key: str, extra_headers: dict[str, str]) -> tuple[list[dict], float]:
         started = time.perf_counter()
@@ -157,7 +177,12 @@ class HttpDiscovery:
     def chat(self, url: str, api_key: str, payload: dict) -> dict:
         """نداء محادثة حقيقي: يُعيد النص + usage (لحساب التكلفة الفعلية)."""
         started = time.perf_counter()
-        r = self._client.post(url, headers={"Authorization": f"Bearer {api_key}"}, json=payload)
+        r = self._client.post(
+            url,
+            headers={"Authorization": f"Bearer {api_key}"},
+            json=payload,
+            timeout=self._chat_timeout,
+        )
         if r.status_code in (301, 302, 307, 308):
             raise SSRFError("provider attempted a redirect — refused")
         r.raise_for_status()
@@ -191,7 +216,11 @@ class HttpDiscovery:
         saw_done = False
 
         with self._client.stream(
-            "POST", url, headers={"Authorization": f"Bearer {api_key}"}, json=stream_payload
+            "POST",
+            url,
+            headers={"Authorization": f"Bearer {api_key}"},
+            json=stream_payload,
+            timeout=self._chat_timeout,
         ) as response:
             if response.status_code in (301, 302, 307, 308):
                 raise SSRFError("provider attempted a redirect — refused")
@@ -344,6 +373,19 @@ class HttpDiscovery:
             raise ValueError("rerank provider returned malformed payload")
         tokens = int(usage.get("prompt_tokens", usage.get("total_tokens", 0)) or 0)
         return {"scores": scores, "tokens": max(0, tokens), "latency_ms": int(elapsed), "model": model_out}
+
+
+def _retry_after_seconds(exc: httpx.HTTPStatusError, *, default: float = 1.5, max_s: float = 3.0) -> float:
+    """Parse numeric Retry-After header conservatively, capped to max_s seconds."""
+    resp = getattr(exc, "response", None)
+    raw = (resp.headers.get("Retry-After") if resp is not None else None) or ""
+    raw = raw.strip()
+    if raw:
+        try:
+            return max(0.0, min(max_s, float(raw)))
+        except ValueError:
+            pass
+    return max(0.0, min(max_s, default))
 
 
 def provider_failure_code(exc: Exception) -> str:
@@ -1392,17 +1434,28 @@ class SovereignModelGateway:
                 provider=provider, route=route, requested=requested)
             endpoint = self._provider_endpoint(provider, "/chat/completions")
             if hasattr(self._transport, "chat_stream"):
-                for event in self._transport.chat_stream(endpoint, key, payload):
-                    if event.get("done"):
-                        latency_ms = int(event.get("latency_ms") or (time.perf_counter() - started) * 1000)
-                        if event.get("has_usage"):
-                            tokens_in = int(event["tokens_in"])
-                            tokens_out = int(event["tokens_out"])
+                for attempt in range(2):
+                    try:
+                        for event in self._transport.chat_stream(endpoint, key, payload):
+                            if event.get("done"):
+                                latency_ms = int(event.get("latency_ms") or (time.perf_counter() - started) * 1000)
+                                if event.get("has_usage"):
+                                    tokens_in = int(event["tokens_in"])
+                                    tokens_out = int(event["tokens_out"])
+                                break
+                            delta = event.get("delta")
+                            if delta:
+                                emitted_any = True
+                                yield {"delta": str(delta), "model": route.model_name}
                         break
-                    delta = event.get("delta")
-                    if delta:
-                        emitted_any = True
-                        yield {"delta": str(delta), "model": route.model_name}
+                    except httpx.HTTPStatusError as exc:
+                        status = getattr(getattr(exc, "response", None), "status_code", None)
+                        if attempt == 0 and status == 429 and not emitted_any:
+                            delay = _retry_after_seconds(exc)
+                            if delay > 0:
+                                time.sleep(delay)
+                            continue
+                        raise
             else:
                 result = self._transport.chat(endpoint, key, payload)
                 text = str(result.get("text") or "")

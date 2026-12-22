@@ -125,7 +125,11 @@ def test_hr_cannot_reach_legal_documents(client):
     r = client.post("/v1/search", json={"query": "عقد التوريد التحكيم بالقاهرة", "top_k": 20}, headers=HR)
     ids = {h["document_id"] for h in r.json()}
     assert DEMO_DOC_IDS["doc-legal-demo"] not in ids
-    assert DEMO_DOC_IDS["doc-hr-demo"] in ids
+    # Positive ACL check on an HR-relevant query (unrelated queries are filtered by similarity floor).
+    hr_r = client.post("/v1/search", json={"query": "الإجازات السنوية للموظفين", "top_k": 20}, headers=HR)
+    hr_ids = {h["document_id"] for h in hr_r.json()}
+    assert DEMO_DOC_IDS["doc-legal-demo"] not in hr_ids
+    assert DEMO_DOC_IDS["doc-hr-demo"] in hr_ids
 
 
 def test_legal_cannot_reach_hr_documents(client):
@@ -229,9 +233,13 @@ def test_chat_without_context_refuses_to_guess(client):
     with client.stream("POST", "/v1/chat/stream", json={"message": "ما هي سياسة العمل عن بعد؟"},
                        headers=LEGAL) as resp:
         evs = _events(resp)
-    done = next(e for e in evs if e["event"] == "done")["data"]
-    # قد يجد مقاطع قانونية، لكن لا يجوز أن يخترع رقماً
-    assert "1750000" not in done["answer"]
+    done_ev = next((e for e in evs if e["event"] == "done"), None)
+    if done_ev is not None:
+        # قد يجد مقاطع قانونية، لكن لا يجوز أن يخترع رقماً
+        assert "1750000" not in done_ev["data"]["answer"]
+    else:
+        err_ev = next(e for e in evs if e["event"] == "error")
+        assert err_ev["data"]["code"] == "NO_CONTEXT"
 
 
 def test_chat_rejects_empty_message(client):

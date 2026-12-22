@@ -56,6 +56,9 @@ def client():
     prev_egress = state.gateway.egress_mode
     prev_transport = state.gateway._transport
     prev_resolver = state.gateway._resolver
+    limiter = app_mod.TENANT_RATE_LIMITER
+    prev_rate = limiter.rate_per_second
+    prev_burst = limiter.burst
 
     def _test_resolver(host, *args, **kwargs):
         if host == "backend.sovereigneg.com":
@@ -67,6 +70,11 @@ def client():
     state.gateway.egress_mode = "restricted"
     state.gateway._transport = _StubDiscovery()
     state.gateway._resolver = _test_resolver
+    # Avoid cross-suite Redis 429s when E2E suites run back-to-back in CI.
+    limiter.rate_per_second = 500.0
+    limiter.burst = 500.0
+    if getattr(limiter, "_redis", None) is not None:
+        limiter._redis.eval("return redis.call('DEL', KEYS[1])", 1, f"{limiter._key_prefix}{state.tenant_id}")
 
     try:
         with TestClient(app) as c:
@@ -77,6 +85,8 @@ def client():
         state.gateway.egress_mode = prev_egress
         state.gateway._transport = prev_transport
         state.gateway._resolver = prev_resolver
+        limiter.rate_per_second = prev_rate
+        limiter.burst = prev_burst
 
 
 # --------------------------------- HITL ----------------------------------

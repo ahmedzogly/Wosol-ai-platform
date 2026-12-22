@@ -366,3 +366,11 @@ def test_stream_text_does_not_retry_429_after_emitting_token(monkeypatch):
     assert budget.reserved == 1
     assert budget.settled == 1
     assert audit.actions.count("chat.provider_failed:HTTP_429") == 1
+
+
+def test_app_version_is_133():
+    import re
+
+    app_py = (BACKEND / "app.py").read_text(encoding="utf-8")
+    ver_match = re.search(r'version="(\d+\.\d+\.\d+)"', app_py)
+    assert ver_match is not None and ver_match.group(1) == "1.3.3"
